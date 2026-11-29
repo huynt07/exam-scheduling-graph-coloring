@@ -1,70 +1,52 @@
 /**
- * exporter.js — Xuất lịch thi ra Excel (.xlsx) hoặc CSV (người D).
+ * exporter.js — Xuất lịch thi và bảng so sánh ra file Excel .xlsx (người D).
+ * Hàm trả về Blob; giao diện (E) gắn vào nút tải xuống.
+ * Chỉ xuất .xlsx: định dạng này luôn lưu Unicode nên tiếng Việt không bị lỗi chữ.
  *
- * File trong core/: không dùng document, window. Trả về Blob để giao diện (E) gắn vào nút tải xuống.
+ * File trong core/: không dùng document, window. Blob có sẵn trong trình duyệt và Node.js 18+.
  */
 import * as XLSX from 'xlsx';
-import { DataError } from './dataLoader.js';
 
-export const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-export const CSV_MIME = 'text/csv;charset=utf-8';
-
-/** Tiêu đề các cột trong file xuất. */
-export const EXPORT_HEADERS = ['Môn thi', 'Ngày thi', 'Ca', 'Giờ', 'Phòng'];
-
-/** Đổi YYYY-MM-DD thành dd/mm/yyyy cho người đọc Việt Nam. */
-function displayDate(iso) {
-  const [y, m, d] = String(iso).split('-');
-  return y && m && d ? `${d}/${m}/${y}` : String(iso);
-}
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const HEADER = ['Mã môn', 'Tên môn', 'Ngày thi', 'Ca', 'Giờ bắt đầu', 'Phòng', 'Số sinh viên'];
 
 /**
- * Đổi lịch thi thành mảng dòng (mảng chuỗi) để xuất; nhiều phòng ghép bằng dấu phẩy.
- * Ca hiển thị đếm từ 1 (trong dữ liệu, slot đếm từ 0).
- * @param {{course: string, date: string, slot: number, time?: string, rooms: string[]}[]} schedule
- * @returns {string[][]}
+ * Chuyển lịch thành bảng hai chiều (dòng đầu là tiêu đề). Nhiều phòng ghép bằng dấu phẩy.
+ * @param {{course: string, name?: string, date: string, slot: number, time?: string, rooms: string[], students?: number}[]} schedule
+ * @returns {(string|number)[][]}
  */
 export function scheduleToRows(schedule) {
-  return schedule.map((e) => [e.course, displayDate(e.date), String(e.slot + 1), e.time ?? '', e.rooms.join(', ')]);
-}
-
-/** Bao trường trong ngoặc kép khi chứa dấu phẩy, ngoặc kép hoặc xuống dòng (RFC 4180). */
-function csvField(value) {
-  const s = String(value);
-  return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  return [
+    HEADER,
+    ...schedule.map((e) => [e.course, e.name ?? '', e.date, e.slot, e.time ?? '', e.rooms.join(', '), e.students ?? '']),
+  ];
 }
 
 /**
- * Tạo nội dung CSV (có BOM để Excel đọc đúng tiếng Việt UTF-8).
- * @param {string[][]} rows
- * @returns {string}
+ * Tạo file .xlsx một sheet từ bảng hai chiều.
+ * @param {(string|number|boolean)[][]} rows  dòng đầu là tiêu đề
+ * @param {string} sheetName
+ * @param {number[]} [colWidths]  độ rộng cột (số ký tự)
+ * @returns {Blob}
  */
-export function rowsToCsv(rows) {
-  const lines = [EXPORT_HEADERS, ...rows].map((r) => r.map(csvField).join(','));
-  return `\uFEFF${lines.join('\r\n')}\r\n`;
+export function rowsToXlsxBlob(rows, sheetName, colWidths = []) {
+  const sheet = XLSX.utils.aoa_to_sheet(rows);
+  if (colWidths.length) sheet['!cols'] = colWidths.map((wch) => ({ wch }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, sheet, sheetName);
+  const data = XLSX.write(wb, { type: 'array', bookType: 'xlsx', compression: true });
+  return new Blob([data], { type: XLSX_MIME });
 }
 
 /**
- * Xuất lịch thi.
- * @param {{course: string, date: string, slot: number, time?: string, rooms: string[]}[]} schedule
- * @param {'xlsx'|'csv'} format
+ * Xuất lịch thi ra file Excel.
+ * @param {Parameters<typeof scheduleToRows>[0]} schedule
+ * @param {'xlsx'} [format]  chỉ hỗ trợ 'xlsx' (giữ tham số theo hợp đồng module)
  * @returns {Promise<Blob>}
- * @throws {DataError} khi lịch rỗng hoặc định dạng không hỗ trợ
  */
-export async function exportSchedule(schedule, format) {
-  if (!Array.isArray(schedule) || schedule.length === 0) throw new DataError('Chưa có lịch thi để xuất.');
-  const rows = scheduleToRows(schedule);
-
-  if (format === 'csv') return new Blob([rowsToCsv(rows)], { type: CSV_MIME });
-
-  if (format === 'xlsx') {
-    const ws = XLSX.utils.aoa_to_sheet([EXPORT_HEADERS, ...rows]); // mọi ô là chuỗi, Excel không tự đổi kiểu
-    ws['!cols'] = EXPORT_HEADERS.map((h, i) => ({ wch: Math.max(h.length, ...rows.map((r) => r[i].length)) + 2 }));
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'Lịch thi');
-    const bytes = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
-    return new Blob([bytes], { type: XLSX_MIME });
+export async function exportSchedule(schedule, format = 'xlsx') {
+  if (format !== 'xlsx') {
+    throw new Error(`Định dạng xuất "${format}" không được hỗ trợ (chỉ xuất file Excel .xlsx).`);
   }
-
-  throw new DataError(`Định dạng "${format}" chưa được hỗ trợ (chỉ xlsx hoặc csv).`);
+  return rowsToXlsxBlob(scheduleToRows(schedule), 'LichThi', [12, 28, 12, 5, 12, 24, 13]);
 }

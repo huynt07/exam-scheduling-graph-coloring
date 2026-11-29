@@ -7,12 +7,12 @@
  */
 import { getVertices } from '../core/graphBuilder.js';
 
-/** Bảng 12 màu dễ phân biệt; từ màu thứ 13 sinh thêm bằng HSL với góc vàng. */
+/** Bảng 12 màu dịu (độ bão hòa thấp) nhưng vẫn dễ phân biệt; từ màu thứ 13 sinh thêm bằng HSL với góc vàng. */
 const PALETTE = [
-  '#4e79a7', '#f28e2b', '#e15759', '#76b7b2', '#59a14f', '#edc948',
-  '#b07aa1', '#ff9da7', '#9c755f', '#86bcb6', '#d37295', '#a0cbe8',
+  '#5b7a99', '#c48a5a', '#b5615f', '#6f9e99', '#6f9467', '#c9b25e',
+  '#957a9a', '#d39aa1', '#8c7563', '#8fb3ae', '#b37c95', '#9bb5cc',
 ];
-const UNCOLORED = '#e5e7eb';
+const UNCOLORED = '#eceef1';
 
 /**
  * Màu hiển thị cho số màu c.
@@ -22,7 +22,7 @@ const UNCOLORED = '#e5e7eb';
 export function colorFor(c) {
   if (c < PALETTE.length) return PALETTE[c];
   const hue = (c * 137.508) % 360; // góc vàng: các màu sinh thêm cách xa nhau
-  return `hsl(${hue.toFixed(0)}, 55%, 55%)`;
+  return `hsl(${hue.toFixed(0)}, 32%, 58%)`;
 }
 
 /**

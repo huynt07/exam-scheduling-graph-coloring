@@ -1,580 +1,409 @@
 /**
- * main.js — Điều phối giao diện web (người E).
+ * main.js — Điểm vào của giao diện, nối các module thành một luồng (người E).
  *
- * Luồng chính khi bấm "Chạy và xếp lịch thi":
- *   dữ liệu (nhập tay hoặc file) → validateRegistrations/loadRegistrations → buildGraph
- *   → welshPowell/dsatur (compareAlgorithms) → buildSchedule → kiểm tra lịch → hiển thị.
- *
- * File này chỉ làm việc với trang web (jQuery + DOM); mọi tính toán nằm trong core/.
- * Mọi lỗi từ các module khác đều được bắt bằng try/catch và hiện thành thông báo trên trang,
- * nên nhập sai không làm trang bị treo hay trắng.
+ * Luồng: dữ liệu (nhập tay hoặc file .xlsx) → buildGraph → tô màu → buildSchedule → kiểm tra → hiển thị.
+ * Mọi lời gọi module đặt trong try/catch; lỗi được hiện ngay trên trang.
+ * Ứng dụng KHÔNG nạp sẵn dữ liệu nào: bảng nhập để trống khi mở.
  */
-import $ from 'jquery';
 import 'bootstrap/dist/css/bootstrap.min.css';
 import '../../css/style.css';
+import $ from 'jquery';
 
-import { DataError, validateRegistrations, summarizeRegistrations } from '../core/dataLoader.js';
-import { loadRegistrations } from './fileLoader.js';
+import { validateRegistrations, summarizeRegistrations, normalizeHeader, courseNames } from '../core/dataLoader.js';
 import { buildGraph, graphStats } from '../core/graphBuilder.js';
-import { ALGORITHMS, compareAlgorithms } from '../core/compare.js';
-import { checkScheduleByStudent, checkRooms } from '../core/validator.js';
-import { DEFAULT_CONFIG, validateConfig, configToJson, configFromJson } from '../core/constraints.js';
-import { buildSchedule, countStudentsPerCourse } from '../core/scheduler.js';
+import { welshPowell } from '../core/welshPowell.js';
+import { dsatur } from '../core/dsatur.js';
+import { isValidColoring, countColors, checkScheduleByStudent, checkRooms } from '../core/validator.js';
+import { compareAlgorithms } from '../core/compare.js';
 import { lookupStudent } from '../core/lookup.js';
-import { exportSchedule } from '../core/exporter.js';
+import { buildSchedule, slotSummary } from '../core/scheduler.js';
+import { defaultConfig, validateConfig, configToJson, configFromJson, configHints } from '../core/constraints.js';
+import { exportSchedule, rowsToXlsxBlob } from '../core/exporter.js';
+import { loadRegistrations } from './fileLoader.js';
 import { drawGraph } from './visualizer.js';
 import {
-  esc,
-  renderSummary,
-  renderComparison,
-  renderSchedule,
-  renderWarnings,
-  renderChecks,
-  computeSlotStats,
-  renderSlotStats,
-  renderLookup,
-  renderLegend,
-  downloadBlob,
+  showAlert, renderSummary, renderLegend, renderSchedule, renderWarnings, renderComparison,
+  comparisonRows, renderSlotBalance, renderLookup, downloadBlob,
 } from './statsPanel.js';
 
-/** Số dòng trống có sẵn trong bảng nhập khi mở trang (bảng luôn trống, không có dữ liệu mẫu). */
-const INITIAL_ROWS = 5;
+const ALGOS = {
+  welshPowell: { name: 'Welsh-Powell', run: welshPowell },
+  dsatur: { name: 'DSATUR', run: dsatur },
+};
+const CONFIG_KEY = 'lichThiToMau.config';
+/** Số lần chạy lặp để lấy thời gian trung bình khi so sánh hai thuật toán (cố định, không cho chỉnh). */
+const REPEAT = 20;
 
-/** Trạng thái của trang: mọi thứ cần nhớ giữa các lần bấm nút. */
+/** Trạng thái của trang. */
 const state = {
-  mode: 'manual', // 'manual' | 'file'
-  fileRegs: null, // danh sách đăng ký đã đọc từ file
-  regs: null, // danh sách đăng ký của lần chạy gần nhất
+  registrations: null,
   graph: null,
-  runs: [], // mỗi phần tử: kết quả compareAlgorithms + steps
-  usedId: null, // thuật toán được dùng để xếp lịch
-  schedule: [],
-  warnings: [],
-  view: { id: null, step: 0, timer: null },
+  /** @type {{algoId: string, colors: Map<string, number>, steps: object[]}[]} */
+  runs: [],
+  schedule: null,
+  comparison: null,
+  step: { runIndex: 0, index: 0 },
 };
 
-/* ------------------------------------------------------------------ */
-/* Thông báo                                                           */
-/* ------------------------------------------------------------------ */
+/* ---------------- Tab ---------------- */
+$('[data-tabs]').each(function setupTabs() {
+  const $nav = $(this);
+  const $panes = $nav.closest('.card').find('.tab-pane-x');
+  $nav.on('click', '[data-tab]', function onTab() {
+    const tab = $(this).data('tab');
+    $nav.find('.nav-link').removeClass('active');
+    $(this).addClass('active');
+    $panes.each(function toggle() {
+      // Chỉ bật/tắt các pane thuộc cùng nhóm tab với thanh tab này.
+      if ($nav.find(`[data-tab="${$(this).data('pane')}"]`).length) $(this).toggleClass('d-none', $(this).data('pane') !== tab);
+    });
+    if (tab === 'graph') redrawGraph();
+  });
+});
 
-/**
- * Hiện thông báo ở đầu trang.
- * @param {'danger'|'warning'|'success'|'info'} type
- * @param {string} text  văn bản thuần (được escape), xuống dòng được giữ nguyên
- */
-function showMessage(type, text) {
-  $('#messageBox').html(
-    `<div class="alert alert-${type} alert-dismissible" role="alert"><p class="pre-line">${esc(text)}</p>` +
-      '<button type="button" class="btn-close" aria-label="Đóng"></button></div>',
+/* ---------------- 1. Nhập trực tiếp ---------------- */
+const $manualBody = $('#manualTable tbody');
+
+function addRow(studentId = '', courseId = '', courseName = '') {
+  const $tr = $('<tr>').append(
+    $('<td>').addClass('text-muted small row-idx'),
+    $('<td>').append($('<input>').addClass('form-control form-control-sm in-student').val(studentId)),
+    $('<td>').append($('<input>').addClass('form-control form-control-sm in-course').val(courseId)),
+    $('<td>').append($('<input>').addClass('form-control form-control-sm in-name').val(courseName)),
+    $('<td>').append($('<button type="button">').addClass('btn btn-sm btn-link text-danger del-row').attr('title', 'Xóa dòng').text('✕')),
   );
-  window.scrollTo({ top: 0, behavior: 'smooth' });
-}
-
-function clearMessage() {
-  $('#messageBox').empty();
-}
-
-$('#messageBox').on('click', '.btn-close', clearMessage);
-
-/**
- * Hiện lỗi bắt được. DataError có message dành cho người dùng; lỗi khác là lỗi chương trình.
- * @param {unknown} err
- */
-function showError(err) {
-  if (err instanceof DataError) {
-    showMessage('danger', err.message);
-  } else {
-    console.error(err);
-    showMessage('danger', `Đã xảy ra lỗi không mong đợi: ${err?.message ?? err}. Hãy thử tải lại trang.`);
-  }
-}
-
-window.addEventListener('error', (e) => showMessage('danger', `Lỗi chương trình: ${e.message}`));
-window.addEventListener('unhandledrejection', (e) => showError(e.reason));
-
-/** Báo cho người dùng biết kết quả đang hiển thị đã cũ so với dữ liệu/cấu hình. */
-function markStale() {
-  if (!$('#results').prop('hidden')) $('#staleBadge').prop('hidden', false);
-}
-
-/* ------------------------------------------------------------------ */
-/* Bảng nhập trực tiếp                                                 */
-/* ------------------------------------------------------------------ */
-
-/** Đánh lại số thứ tự các dòng trong bảng nhập. */
-function renumberRows() {
-  $('#inputBody tr').each((i, tr) => $(tr).find('.row-no').text(i + 1));
-}
-
-/**
- * Thêm một dòng vào bảng nhập.
- * @param {string} [studentId]
- * @param {string} [courseId]
- * @returns {JQuery<HTMLElement>}
- */
-function addRow(studentId = '', courseId = '') {
-  const $tr = $(
-    '<tr><td class="row-no"></td>' +
-      '<td><input type="text" class="form-control form-control-sm in-student" aria-label="Mã sinh viên" autocomplete="off"></td>' +
-      '<td><input type="text" class="form-control form-control-sm in-course" aria-label="Mã môn" autocomplete="off"></td>' +
-      '<td class="text-center"><button type="button" class="btn btn-sm btn-link text-danger p-0 btn-del" aria-label="Xóa dòng" title="Xóa dòng">✕</button></td></tr>',
-  );
-  $tr.find('.in-student').val(studentId);
-  $tr.find('.in-course').val(courseId);
-  $('#inputBody').append($tr);
-  renumberRows();
+  $manualBody.append($tr);
+  renumber();
   return $tr;
 }
-
-/** Đọc toàn bộ bảng nhập (kể cả dòng trống để số dòng báo lỗi khớp số dòng trên bảng). */
-function readManualRows() {
-  return $('#inputBody tr')
-    .map((_, tr) => ({ studentId: $(tr).find('.in-student').val(), courseId: $(tr).find('.in-course').val() }))
-    .get();
+function renumber() {
+  $manualBody.find('tr').each((i, tr) => $(tr).find('.row-idx').text(i + 1));
+}
+function manualRows() {
+  return $manualBody.find('tr').map((_, tr) => ({
+    studentId: $(tr).find('.in-student').val(),
+    courseId: $(tr).find('.in-course').val(),
+    courseName: $(tr).find('.in-name').val(),
+  })).get();
 }
 
-function resetManualTable() {
-  $('#inputBody').empty();
-  for (let i = 0; i < INITIAL_ROWS; i++) addRow();
-}
-
-/** Tô nền đỏ các dòng bị báo lỗi để người dùng tìm ra ngay. */
-function markErrorRows(details) {
-  $('#inputBody tr').removeClass('row-error');
-  for (const d of details ?? []) {
-    if (d.line) $('#inputBody tr').eq(d.line - 1).addClass('row-error');
-  }
-}
-
-$('#btnAddRow').on('click', () => addRow().find('.in-student').trigger('focus'));
-$('#btnClearRows').on('click', () => {
-  resetManualTable();
-  $('#dataSummary').empty();
-  markStale();
+for (let i = 0; i < 5; i++) addRow(); // 5 dòng trống, không có dữ liệu mẫu
+$('#addRow').on('click', () => addRow().find('.in-student').trigger('focus'));
+$('#addRows').on('click', () => { for (let i = 0; i < 10; i++) addRow(); });
+$('#clearRows').on('click', () => {
+  $manualBody.empty();
+  for (let i = 0; i < 5; i++) addRow();
 });
-$('#inputBody').on('click', '.btn-del', function () {
+$manualBody.on('click', '.del-row', function onDelete() {
   $(this).closest('tr').remove();
-  if ($('#inputBody tr').length === 0) addRow();
-  renumberRows();
-  markStale();
+  if ($manualBody.find('tr').length === 0) addRow();
+  renumber();
 });
-$('#inputBody').on('input', 'input', () => {
-  $('#inputBody tr.row-error').removeClass('row-error');
-  markStale();
-});
-// Nhấn Enter ở ô mã môn: xuống dòng kế tiếp (thêm dòng mới nếu đang ở dòng cuối).
-$('#inputBody').on('keydown', '.in-course', function (e) {
-  if (e.key !== 'Enter') return;
-  e.preventDefault();
-  const $tr = $(this).closest('tr');
-  const $next = $tr.next().length ? $tr.next() : addRow();
-  $next.find('.in-student').trigger('focus');
-});
-// Dán nhiều dòng từ Excel: tách theo dòng và theo tab (hoặc dấu phẩy/chấm phẩy).
-$('#inputBody').on('paste', 'input', function (e) {
-  const text = e.originalEvent.clipboardData?.getData('text') ?? '';
-  if (!/[\n\t]/.test(text)) return; // dán một giá trị bình thường thì để trình duyệt tự xử lý
-  e.preventDefault();
-  const lines = text.replace(/\r/g, '').split('\n');
-  while (lines.length > 1 && lines[lines.length - 1].trim() === '') lines.pop();
-  const cells = lines.map((l) => (l.includes('\t') ? l.split('\t') : l.split(/[,;]/)));
-  const startCol = $(this).hasClass('in-course') ? 1 : 0;
-  const singleColumn = cells.every((c) => c.length === 1);
+
+// Dán nhiều dòng từ Excel (cách nhau bởi tab) hoặc từ văn bản (dấu phẩy, chấm phẩy).
+$manualBody.on('paste', 'input', function onPaste(event) {
+  const text = event.originalEvent.clipboardData?.getData('text') ?? '';
+  if (!/[\n\t]/.test(text)) return; // dán một ô bình thường
+  event.preventDefault();
+  let lines = text.split(/\r\n|\n|\r/).filter((l) => l.trim() !== '');
+  const split = (l) => l.split(/\t|;|,/).map((s) => s.trim());
+  // Bỏ dòng tiêu đề nếu có.
+  if (lines.length && ['studentid', 'mssv', 'masv', 'masinhvien'].includes(normalizeHeader(split(lines[0])[0]))) lines = lines.slice(1);
   let $tr = $(this).closest('tr');
-  cells.forEach((c, i) => {
-    if (i > 0) $tr = $tr.next().length ? $tr.next() : addRow();
-    const set = (sel, v) => $tr.find(sel).val((v ?? '').trim());
-    if (singleColumn) set(startCol === 1 ? '.in-course' : '.in-student', c[0]);
-    else {
-      set('.in-student', c[0]);
-      set('.in-course', c[1]);
-    }
-  });
-  markStale();
+  for (const line of lines) {
+    const [s = '', c = '', n = ''] = split(line);
+    if (!$tr.length) $tr = addRow();
+    $tr.find('.in-student').val(s);
+    $tr.find('.in-course').val(c);
+    $tr.find('.in-name').val(n);
+    $tr = $tr.next('tr');
+  }
+  renumber();
 });
 
-/* ------------------------------------------------------------------ */
-/* Chọn cách nhập và nạp dữ liệu                                       */
-/* ------------------------------------------------------------------ */
-
-$('#inputTabs').on('click', 'button[data-mode]', function () {
-  state.mode = $(this).data('mode');
-  $('#inputTabs .nav-link').removeClass('active');
-  $(this).addClass('active');
-  $('#paneManual').prop('hidden', state.mode !== 'manual');
-  $('#paneFile').prop('hidden', state.mode !== 'file');
-  $('#dataSummary').empty();
-  markStale();
+$('#useManual').on('click', () => {
+  try {
+    setData(validateRegistrations(manualRows()), 'Nhập trực tiếp');
+  } catch (err) {
+    failData(err);
+  }
 });
 
-/** Chọn file: đọc và kiểm tra ngay để báo lỗi sớm. */
-$('#fileInput').on('change', async function () {
-  const file = this.files[0];
-  state.fileRegs = null;
-  $('#dataSummary').empty();
-  $('#fileName').text(file ? file.name : '');
+/* ---------------- 1. Tải file ---------------- */
+$('#fileInput').on('change', async (event) => {
+  const file = event.target.files[0];
   if (!file) return;
-  clearMessage();
+  showAlert($('#dataMessage'), 'info', `Đang đọc ${file.name}...`);
   try {
-    state.fileRegs = await loadRegistrations(file);
-    showDataSummary(state.fileRegs);
-    markStale();
+    setData(await loadRegistrations(file), `File ${file.name}`);
   } catch (err) {
-    showError(err);
-    this.value = '';
-    $('#fileName').text('');
+    failData(err);
   }
 });
 
-/**
- * Hiện tóm tắt dữ liệu và thống kê đồ thị.
- * @param {{studentId: string, courseId: string}[]} regs
- */
-function showDataSummary(regs) {
-  $('#dataSummary').html(renderSummary(summarizeRegistrations(regs), graphStats(buildGraph(regs))));
+function setData(registrations, source) {
+  state.registrations = registrations;
+  state.graph = buildGraph(registrations);
+  const summary = summarizeRegistrations(registrations);
+  showAlert($('#dataMessage'), 'success', `Đã nhận ${summary.rows} dòng đăng ký hợp lệ. Bấm “Xếp lịch thi” để chạy.`);
+  renderSummary($('#dataSummary'), summary, graphStats(state.graph), source);
+  $('#run').prop('disabled', false);
+  $('#results').addClass('d-none');
+}
+function failData(err) {
+  state.registrations = null;
+  state.graph = null;
+  $('#run').prop('disabled', true);
+  $('#dataSummary').empty();
+  $('#results').addClass('d-none');
+  showAlert($('#dataMessage'), 'danger', err.message || String(err));
 }
 
-/**
- * Lấy danh sách đăng ký từ nguồn đang chọn.
- * @returns {{studentId: string, courseId: string}[]}
- * @throws {DataError}
- */
-function getRegistrations() {
-  if (state.mode === 'file') {
-    if (!state.fileRegs) throw new DataError('Chưa có dữ liệu: hãy chọn file Excel (.xlsx) hoặc chuyển sang nhập trực tiếp.');
-    return state.fileRegs;
-  }
-  try {
-    const regs = validateRegistrations(readManualRows());
-    markErrorRows([]);
-    return regs;
-  } catch (err) {
-    if (err instanceof DataError) markErrorRows(err.details);
-    throw err;
-  }
+/* ---------------- 2. Cấu hình ---------------- */
+function nextMonday() {
+  const d = new Date();
+  d.setDate(d.getDate() + (((8 - d.getDay()) % 7) || 7));
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
-
-$('#btnUseManual').on('click', () => {
-  clearMessage();
-  try {
-    showDataSummary(getRegistrations());
-  } catch (err) {
-    $('#dataSummary').empty();
-    showError(err);
-  }
-});
-
-/* ------------------------------------------------------------------ */
-/* Cấu hình lịch thi                                                   */
-/* ------------------------------------------------------------------ */
-
-/**
- * Dựng các ô giờ cho từng ca, giữ lại giờ đã nhập nếu có.
- * @param {number} count
- * @param {string[]} [values]
- */
-function buildSlotInputs(count, values) {
-  const old = values ?? $('#slotTimes input').map((_, el) => el.value).get();
-  $('#slotTimes').empty();
-  for (let i = 0; i < count; i++) {
-    const v = old[i] ?? DEFAULT_CONFIG.slotTimes[i] ?? '';
-    $('#slotTimes').append(
-      `<div class="input-group input-group-sm w-auto"><span class="input-group-text">Ca ${i + 1}</span>` +
-        `<input type="time" class="form-control slot-time" value="${esc(v)}" aria-label="Giờ ca ${i + 1}"></div>`,
-    );
-  }
+function fillConfigForm(cfg) {
+  $('#cfgStart').val(cfg.startDate);
+  $('#cfgSlots').val(cfg.slotsPerDay);
+  $('#cfgTimes').val(cfg.slotTimes.join(', '));
+  $('#cfgMax').val(cfg.maxExamsPerDay ?? '');
+  $('#cfgRooms').val(cfg.rooms.map((r) => `${r.id}, ${r.capacity}`).join('\n'));
+  $('#cfgHolidays').val(cfg.holidays.join(', '));
+  $('#cfgSunday').prop('checked', cfg.skipSundays);
 }
-
-/** Thêm một dòng phòng thi (mã phòng, sức chứa). */
-function addRoom(id = '', capacity = '') {
-  const $tr = $(
-    '<tr><td><input type="text" class="form-control form-control-sm room-id" aria-label="Mã phòng" placeholder="VD: A101"></td>' +
-      '<td><input type="number" min="1" class="form-control form-control-sm room-cap" aria-label="Sức chứa" placeholder="VD: 40"></td>' +
-      '<td class="text-center"><button type="button" class="btn btn-sm btn-link text-danger p-0 btn-del-room" aria-label="Xóa phòng">✕</button></td></tr>',
-  );
-  $tr.find('.room-id').val(id);
-  $tr.find('.room-cap').val(capacity);
-  $('#roomBody').append($tr);
-}
-
-$('#btnAddRoom').on('click', () => addRoom());
-$('#roomBody').on('click', '.btn-del-room', function () {
-  $(this).closest('tr').remove();
-  markStale();
-});
-$('#cfgSlotsPerDay').on('change', function () {
-  const n = Math.max(1, Math.min(8, Number(this.value) || 1));
-  this.value = n;
-  buildSlotInputs(n);
-  markStale();
-});
-$('#sectionConfig, #algoChoice').on('input change', markStale);
-
-/**
- * Đọc cấu hình từ các ô trên trang (chưa kiểm tra; validateConfig sẽ kiểm tra).
- * @returns {object}
- * @throws {DataError} khi còn ca chưa có giờ
- */
-function readConfig() {
-  const slotTimes = $('#slotTimes input').map((_, el) => el.value).get();
-  slotTimes.forEach((t, i) => {
-    if (t === '') throw new DataError(`Hãy nhập giờ bắt đầu cho ca ${i + 1}.`);
-  });
-  const rooms = $('#roomBody tr')
-    .map((_, tr) => ({ id: $(tr).find('.room-id').val().trim(), capacity: $(tr).find('.room-cap').val().trim() }))
-    .get()
-    .filter((r) => r.id !== '' || r.capacity !== '') // bỏ dòng phòng hoàn toàn trống
-    .map((r) => ({ id: r.id, capacity: r.capacity === '' ? NaN : Number(r.capacity) }));
-  const maxText = $('#cfgMaxPerDay').val().trim();
+/** Đọc form thành đối tượng cấu hình (chưa kiểm tra). */
+function readConfigForm() {
+  const rooms = String($('#cfgRooms').val())
+    .split(/\r\n|\n|\r/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .map((l) => {
+      const parts = l.split(/[\s,;:]+/).filter(Boolean);
+      return { id: parts[0], capacity: parts.length > 1 ? Number(parts[1]) : NaN };
+    });
   return {
-    startDate: $('#cfgStartDate').val(),
-    slotsPerDay: Number($('#cfgSlotsPerDay').val()),
-    slotTimes,
+    startDate: String($('#cfgStart').val()),
+    slotsPerDay: Number($('#cfgSlots').val()),
+    slotTimes: String($('#cfgTimes').val()).split(/[,;\s]+/).filter(Boolean),
     rooms,
-    holidays: $('#cfgHolidays').val().split(/[\s,;]+/).filter(Boolean),
-    skipWeekends: $('#cfgSkipWeekends').prop('checked'),
-    maxExamsPerStudentPerDay: maxText === '' ? null : Number(maxText),
-    optimizeOrder: $('#cfgOptimize').prop('checked'),
+    holidays: String($('#cfgHolidays').val()).split(/[,;\s]+/).filter(Boolean),
+    skipSundays: $('#cfgSunday').prop('checked'),
+    maxExamsPerDay: $('#cfgMax').val() === '' ? null : Number($('#cfgMax').val()),
   };
 }
-
-/** Đưa một cấu hình (đã kiểm tra) lên các ô trên trang. */
-function writeConfig(cfg) {
-  $('#cfgStartDate').val(cfg.startDate);
-  $('#cfgSlotsPerDay').val(cfg.slotsPerDay);
-  buildSlotInputs(cfg.slotsPerDay, cfg.slotTimes);
-  $('#roomBody').empty();
-  cfg.rooms.forEach((r) => addRoom(r.id, r.capacity));
-  if (cfg.rooms.length === 0) addRoom();
-  $('#cfgHolidays').val(cfg.holidays.join('\n'));
-  $('#cfgSkipWeekends').prop('checked', cfg.skipWeekends);
-  $('#cfgMaxPerDay').val(cfg.maxExamsPerStudentPerDay ?? '');
-  $('#cfgOptimize').prop('checked', cfg.optimizeOrder);
+/** Hiện nhắc nhở cấu hình (không chặn xếp lịch) mỗi khi người dùng sửa form. */
+function updateConfigHints() {
+  const hints = configHints(readConfigForm());
+  if (hints.length === 0) $('#configHints').empty();
+  else showAlert($('#configHints'), 'warning', hints.map((h) => `⚠ ${h}`).join('\n'));
 }
+$('#cfgSlots, #cfgTimes, #cfgMax').on('input change', updateConfigHints);
 
-$('#btnSaveConfig').on('click', () => {
-  clearMessage();
+function saveConfigLocal(cfg) {
+  try { localStorage.setItem(CONFIG_KEY, configToJson(cfg)); } catch { /* trình duyệt chặn: bỏ qua */ }
+}
+(function initConfig() {
+  let cfg = { ...defaultConfig(), startDate: nextMonday() };
   try {
-    const cfg = validateConfig(readConfig());
-    downloadBlob(new Blob([configToJson(cfg)], { type: 'application/json' }), 'cau-hinh-lich-thi.json');
+    const saved = localStorage.getItem(CONFIG_KEY);
+    if (saved) cfg = configFromJson(saved);
+  } catch { /* cấu hình cũ hỏng hoặc không đọc được: dùng mặc định */ }
+  fillConfigForm(cfg);
+  updateConfigHints();
+})();
+
+$('#saveConfig').on('click', () => {
+  try {
+    const cfg = validateConfig(readConfigForm());
+    saveConfigLocal(cfg);
+    downloadBlob(new Blob([configToJson(cfg)], { type: 'application/json' }), 'cauhinh-lichthi.json');
+    showAlert($('#configMessage'), 'success', 'Đã lưu cấu hình.');
   } catch (err) {
-    showError(err);
+    showAlert($('#configMessage'), 'danger', err.message);
   }
 });
-
-$('#configFile').on('change', async function () {
-  const file = this.files[0];
-  this.value = '';
+$('#loadConfig').on('change', async (event) => {
+  const file = event.target.files[0];
+  event.target.value = '';
   if (!file) return;
-  clearMessage();
   try {
-    writeConfig(configFromJson(await file.text()));
-    showMessage('success', `Đã nạp cấu hình từ file "${file.name}".`);
+    const cfg = configFromJson(await file.text());
+    fillConfigForm(cfg);
+    updateConfigHints();
+    saveConfigLocal(cfg);
+    showAlert($('#configMessage'), 'success', `Đã mở cấu hình từ ${file.name}.`);
   } catch (err) {
-    showError(err);
+    showAlert($('#configMessage'), 'danger', err.message);
   }
 });
 
-/* ------------------------------------------------------------------ */
-/* Chạy thuật toán và xếp lịch                                         */
-/* ------------------------------------------------------------------ */
+/* ---------------- 3. Chạy ---------------- */
+$('#run').on('click', () => {
+  $('#runMessage').empty();
+  $('#configMessage').empty();
+  if (!state.graph) return;
 
-/** Chọn lần chạy dùng để xếp lịch: ít màu nhất, hòa thì lấy theo thứ tự ALGORITHMS (Welsh-Powell trước). */
-function pickRun(runs) {
-  const valid = runs.filter((r) => r.valid);
-  if (valid.length === 0) throw new Error('Không có thuật toán nào cho kết quả tô màu hợp lệ.');
-  return valid.reduce((best, r) => (r.colorCount < best.colorCount ? r : best));
-}
-
-function runAll() {
-  clearMessage();
-  stopPlay();
-  let regs;
-  let config;
+  let cfg;
   try {
-    regs = getRegistrations();
-    config = validateConfig(readConfig());
+    cfg = validateConfig(readConfigForm());
+    saveConfigLocal(cfg);
   } catch (err) {
-    showError(err);
+    showAlert($('#configMessage'), 'danger', err.message);
     return;
   }
 
-  const $btn = $('#btnRun').prop('disabled', true).text('Đang xử lý...');
-  // setTimeout để trình duyệt kịp vẽ chữ "Đang xử lý..." trước khi tính toán nặng.
-  setTimeout(() => {
-    try {
-      const graph = buildGraph(regs);
-      const choice = $('input[name="algo"]:checked').val();
-      const repeat = graph.size > 400 ? 3 : 20; // đồ thị lớn thì giảm số lần lặp đo thời gian
-      const compare = compareAlgorithms(graph, { repeat });
-      const results = choice === 'both' ? compare.results : compare.results.filter((r) => r.id === choice);
+  try {
+    const choice = String($('#algo').val());
+    const ids = choice === 'both' ? ['welshPowell', 'dsatur'] : [choice];
 
-      // Chạy lại từng thuật toán một lần có ghi bước, để vẽ chế độ xem từng bước.
-      const runs = results.map((r) => {
-        const steps = [];
-        ALGORITHMS.find((a) => a.id === r.id).run(graph, steps);
-        return { ...r, steps };
-      });
-      const used = pickRun(runs);
-      const { schedule, warnings } = buildSchedule(used.colors, regs, config);
+    // Chạy lại từng thuật toán một lần với mảng steps để xem từng bước.
+    state.runs = ids.map((algoId) => {
+      const steps = [];
+      const colors = ALGOS[algoId].run(state.graph, steps);
+      const check = isValidColoring(state.graph, colors);
+      if (!check.valid) throw new Error(`${ALGOS[algoId].name} cho kết quả không hợp lệ (lỗi chương trình).`);
+      return { algoId, colors, steps };
+    });
+    state.comparison = choice === 'both' ? compareAlgorithms(state.graph, { repeat: REPEAT }) : null;
 
-      Object.assign(state, { regs, graph, runs, usedId: used.id, schedule, warnings });
-      state.view = { id: used.id, step: used.steps.length, timer: null };
-      renderResults({ ...compare, results: runs }, config);
-    } catch (err) {
-      showError(err);
-    } finally {
-      $btn.prop('disabled', false).text('Chạy và xếp lịch thi');
-    }
-  }, 30);
-}
+    // Lịch dùng kết quả ít màu hơn (bằng nhau thì DSATUR).
+    const chosen = [...state.runs].sort((a, b) => countColors(a.colors) - countColors(b.colors) || (a.algoId === 'dsatur' ? -1 : 1))[0];
+    const result = buildSchedule(chosen.colors, state.registrations, cfg);
+    // Gắn tên môn (nếu người dùng có nhập) để hiện trên bảng lịch, tra cứu và file xuất.
+    const names = courseNames(state.registrations);
+    for (const e of result.schedule) e.name = names.get(e.course) ?? '';
+    state.schedule = result.schedule;
 
-$('#btnRun').on('click', runAll);
+    const byStudent = checkScheduleByStudent(result.schedule, state.registrations);
+    const roomCheck = checkRooms(result.schedule, cfg.rooms);
+
+    renderAll(result, chosen, byStudent, roomCheck);
+    $('#results').removeClass('d-none');
+    showAlert($('#runMessage'), 'success', runMessage(chosen, result));
+  } catch (err) {
+    $('#results').addClass('d-none');
+    showAlert($('#runMessage'), 'danger', err.message || String(err));
+  }
+});
 
 /**
- * Hiển thị toàn bộ kết quả của lần chạy.
- * @param {ReturnType<typeof compareAlgorithms>} compare
- * @param {import('../core/constraints.js').ScheduleConfig} config
+ * Thông báo sau khi xếp lịch. Chạy một thuật toán: một câu. Chạy cả hai: nêu số màu của từng
+ * thuật toán, thuật toán nào tốt hơn (hoặc bằng nhau), và lịch được xếp theo thuật toán nào.
  */
-function renderResults(compare, config) {
-  const { regs, graph, schedule, warnings, usedId } = state;
-  const used = state.runs.find((r) => r.id === usedId);
-
-  $('#results').prop('hidden', false);
-  $('#staleBadge').prop('hidden', true);
-
-  const g = graphStats(graph);
-  $('#graphInfo').text(`${g.vertices} đỉnh, ${g.edges} cạnh, ${g.isolated} đỉnh cô lập`);
-
-  $('#viewAlgo').html(state.runs.map((r) => `<option value="${esc(r.id)}">${esc(r.name)} (${r.colorCount} màu)</option>`).join(''));
-  $('#viewAlgo').val(usedId);
-
-  let cmpHtml = renderComparison(compare, usedId);
-  if (state.runs.length > 1) {
-    cmpHtml += '<p class="small text-muted mb-0 mt-2">Lịch thi dùng kết quả có ít ca nhất; nếu bằng nhau thì lấy Welsh-Powell.</p>';
+function runMessage(chosen, result) {
+  const slots = `${result.periods} ca thi trong ${result.days} ngày`;
+  const extra = result.schedule.some((e) => e.extra) ? ' (có thêm ca phụ vì thiếu phòng)' : '';
+  if (state.runs.length === 1) {
+    return `Xong: ${ALGOS[chosen.algoId].name} dùng ${countColors(chosen.colors)} màu → ${slots}${extra}.`;
   }
-  $('#comparePanel').html(cmpHtml);
+  const colorsOf = (id) => countColors(state.runs.find((r) => r.algoId === id).colors);
+  const wp = colorsOf('welshPowell');
+  const ds = colorsOf('dsatur');
+  let verdict;
+  if (wp === ds) verdict = `Hai thuật toán dùng số màu bằng nhau; lịch xếp theo ${ALGOS[chosen.algoId].name}.`;
+  else verdict = `${ALGOS[chosen.algoId].name} ít hơn ${Math.abs(wp - ds)} màu nên lịch xếp theo ${ALGOS[chosen.algoId].name}.`;
+  return 'Xong: đã chạy cả hai thuật toán.\n' +
+    `Welsh-Powell: ${wp} màu · DSATUR: ${ds} màu.\n` +
+    `${verdict}\n` +
+    `Lịch thi: ${slots}${extra}. Xem chi tiết ở tab “So sánh & thống kê”.`;
+}
 
-  // Kiểm tra lịch cuối cùng (theo sinh viên và theo phòng, có đối chiếu sức chứa).
-  const sizes = countStudentsPerCourse(regs);
-  const checkedSchedule = schedule.map((e) => ({ ...e, students: sizes.get(e.course) }));
-  $('#checkPanel').html(renderChecks(checkScheduleByStudent(schedule, regs), checkRooms(checkedSchedule, config.rooms)));
-  $('#warningPanel').html(renderWarnings(warnings));
-  $('#schedulePanel').html(renderSchedule(schedule, regs, warnings));
-  $('#slotPanel').html(renderSlotStats(computeSlotStats(schedule, regs, used.colorCount)));
+function renderAll(result, chosen, byStudent, roomCheck) {
+  // Kết quả kiểm tra lịch.
+  const lines = [];
+  if (byStudent.valid) lines.push('✔ Không sinh viên nào bị trùng ca (đã kiểm tra theo từng sinh viên).');
+  else lines.push(`✘ Có ${byStudent.conflicts.length} trường hợp trùng ca, ${byStudent.missing.length} môn thiếu trong lịch.`);
+  lines.push(roomCheck.valid ? '✔ Không phòng nào bị dùng trùng hoặc vượt sức chứa.' : `✘ ${roomCheck.problems.join(' ')}`);
+  lines.push(`Lịch được xếp từ kết quả của ${ALGOS[chosen.algoId].name}.`);
+  showAlert($('#checkResult'), byStudent.valid && roomCheck.valid ? 'success' : 'danger', lines.join('\n'));
+
+  renderWarnings($('#warnings'), result.warnings);
+  renderSchedule($('#scheduleBody'), result.schedule);
+  renderSlotBalance($('#slotBalance'), slotSummary(result.schedule), result);
+
+  if (state.comparison) {
+    renderComparison($('#comparison'), state.comparison, REPEAT);
+    $('#exportCompare').removeClass('d-none');
+  } else {
+    showAlert($('#comparison'), 'info', 'Chọn “Chạy cả hai và so sánh” để xem bảng so sánh Welsh-Powell và DSATUR.');
+    $('#exportCompare').addClass('d-none');
+  }
+
+  // Chế độ từng bước: mặc định hiện kết quả cuối của thuật toán đã dùng cho lịch.
+  const $sel = $('#stepAlgo').empty();
+  state.runs.forEach((r, i) => $sel.append($('<option>').val(i).text(ALGOS[r.algoId].name)));
+  state.step.runIndex = state.runs.indexOf(chosen);
+  $sel.val(state.step.runIndex);
+  state.step.index = chosen.steps.length;
   $('#lookupResult').empty();
-
-  redraw();
-  $('#results')[0].scrollIntoView({ behavior: 'smooth', block: 'start' });
+  redrawGraph();
 }
 
-/* ------------------------------------------------------------------ */
-/* Đồ thị và chế độ xem từng bước                                      */
-/* ------------------------------------------------------------------ */
-
-function currentRun() {
-  return state.runs.find((r) => r.id === state.view.id) ?? state.runs[0];
-}
-
-/** Vẽ lại đồ thị theo bước đang xem và cập nhật chú thích, nút, dòng mô tả bước. */
-function redraw() {
-  if (!state.graph || $('#results').prop('hidden')) return;
-  const run = currentRun();
-  const total = run.steps.length;
-  const k = Math.min(state.view.step, total);
-
-  // Màu của k bước đầu tiên (Map giữ thứ tự thêm vào).
-  const colors = new Map();
-  for (let i = 0; i < k; i++) colors.set(run.steps[i].course, run.steps[i].color);
-  const last = k > 0 && k < total ? run.steps[k - 1] : null;
-
-  drawGraph(state.graph, colors, document.getElementById('graphCanvas'), { highlight: last?.course ?? null });
-  $('#legend').html(renderLegend(colors));
-
-  let info;
-  if (k === total) info = `Đã tô xong ${total} môn bằng ${run.name}: dùng ${run.colorCount} màu (ca thi).`;
-  else if (k === 0) info = `${run.name}: chưa tô môn nào. Bấm "Bước tiếp" để xem từng bước.`;
-  else {
-    const sat = last.saturation !== undefined ? `, độ bão hòa ${last.saturation}` : '';
-    info = `Bước ${k}/${total}: môn ${last.course} → Ca ${last.color + 1}${sat}.`;
+/* ---------------- Đồ thị và từng bước ---------------- */
+function redrawGraph() {
+  const run = state.runs[state.step.runIndex];
+  if (!run || $('#graphCanvas').is(':hidden')) return;
+  const k = state.step.index;
+  const partial = new Map(run.steps.slice(0, k).map((s) => [s.course, s.color]));
+  const last = k > 0 ? run.steps[k - 1] : null;
+  drawGraph(state.graph, partial, $('#graphCanvas')[0], { highlight: last ? last.course : null });
+  renderLegend($('#legend'), partial);
+  let info = `Bước ${k}/${run.steps.length}`;
+  if (last) {
+    info += `: tô ${last.course} màu ${last.color + 1}`; // hiển thị màu từ 1
+    if (last.saturation !== undefined) info += ` (độ bão hòa ${last.saturation})`;
   }
   $('#stepInfo').text(info);
-
-  $('#btnPrev').prop('disabled', k === 0);
-  $('#btnNext').prop('disabled', k === total);
 }
-
-function stopPlay() {
-  if (state.view.timer) clearInterval(state.view.timer);
-  state.view.timer = null;
-}
-
-function setStep(k) {
-  state.view.step = Math.max(0, Math.min(k, currentRun().steps.length));
-  redraw();
-}
-
-$('#btnPrev').on('click', () => { stopPlay(); setStep(state.view.step - 1); });
-$('#btnNext').on('click', () => { stopPlay(); setStep(state.view.step + 1); });
-$('#btnShowAll').on('click', () => { stopPlay(); setStep(currentRun().steps.length); });
-$('#btnReplay').on('click', () => {
-  stopPlay();
-  setStep(0);
-  const total = currentRun().steps.length;
-  const delay = total > 100 ? 30 : total > 40 ? 150 : 500; // đồ thị lớn thì chạy nhanh hơn
-  state.view.timer = setInterval(() => {
-    if (state.view.step >= total) return stopPlay();
-    setStep(state.view.step + 1);
-  }, delay);
+$('#stepAlgo').on('change', function onAlgo() {
+  state.step.runIndex = Number($(this).val());
+  state.step.index = state.runs[state.step.runIndex].steps.length;
+  redrawGraph();
 });
-$('#viewAlgo').on('change', function () {
-  stopPlay();
-  state.view.id = this.value;
-  setStep(currentRun().steps.length);
+$('#stepReset').on('click', () => { state.step.index = 0; redrawGraph(); });
+$('#stepPrev').on('click', () => { state.step.index = Math.max(0, state.step.index - 1); redrawGraph(); });
+$('#stepNext').on('click', () => {
+  const run = state.runs[state.step.runIndex];
+  if (run) state.step.index = Math.min(run.steps.length, state.step.index + 1);
+  redrawGraph();
 });
-
-// Vẽ lại khi đổi kích thước cửa sổ (đợi 150 ms sau lần đổi cuối để khỏi vẽ liên tục).
+$('#stepEnd').on('click', () => {
+  const run = state.runs[state.step.runIndex];
+  if (run) state.step.index = run.steps.length;
+  redrawGraph();
+});
 let resizeTimer = null;
 $(window).on('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(redraw, 150);
+  resizeTimer = setTimeout(redrawGraph, 150);
 });
 
-/* ------------------------------------------------------------------ */
-/* Tra cứu và tải file                                                 */
-/* ------------------------------------------------------------------ */
-
-$('#lookupForm').on('submit', (e) => {
-  e.preventDefault();
-  const id = $('#lookupInput').val();
+/* ---------------- Xuất file, tra cứu ---------------- */
+$('#exportXlsx').on('click', async () => {
   try {
-    const entries = lookupStudent(state.schedule, state.regs, id);
-    $('#lookupResult').html(renderLookup(id.trim().toUpperCase().replace(/\s+/g, ' '), entries));
+    downloadBlob(await exportSchedule(state.schedule, 'xlsx'), 'LichThi.xlsx');
   } catch (err) {
-    if (err instanceof DataError) $('#lookupResult').html(`<div class="alert alert-warning mb-0">${esc(err.message)}</div>`);
-    else showError(err);
+    showAlert($('#warnings'), 'danger', err.message);
+  }
+});
+$('#exportCompare').on('click', () => {
+  if (!state.comparison) return;
+  downloadBlob(rowsToXlsxBlob(comparisonRows(state.comparison, REPEAT), 'SoSanh', [16, 16, 24, 9, 10, 10]), 'SoSanh.xlsx');
+});
+
+$('#lookupForm').on('submit', (event) => {
+  event.preventDefault();
+  const id = String($('#lookupInput').val());
+  try {
+    renderLookup($('#lookupResult'), id, lookupStudent(state.schedule, state.registrations, id));
+  } catch (err) {
+    showAlert($('#lookupResult'), 'warning', err.message);
   }
 });
 
-/**
- * Xuất lịch thi và tải về.
- * @param {'xlsx'|'csv'} format
- */
-async function doExport(format) {
-  clearMessage();
-  try {
-    downloadBlob(await exportSchedule(state.schedule, format), `lich-thi.${format}`);
-  } catch (err) {
-    showError(err);
-  }
-}
-$('#btnExportXlsx').on('click', () => doExport('xlsx'));
-$('#btnExportCsv').on('click', () => doExport('csv'));
-
-/* ------------------------------------------------------------------ */
-/* Khởi tạo: mọi thứ để trống, không nạp dữ liệu mẫu                   */
-/* ------------------------------------------------------------------ */
-
-resetManualTable();
-buildSlotInputs(DEFAULT_CONFIG.slotsPerDay, DEFAULT_CONFIG.slotTimes);
-addRoom();
+/* ---------------- Lỗi ngoài dự kiến ---------------- */
+window.addEventListener('error', (e) => showAlert($('#globalError'), 'danger', `Lỗi chương trình: ${e.message}`));
+window.addEventListener('unhandledrejection', (e) => showAlert($('#globalError'), 'danger', `Lỗi chương trình: ${e.reason?.message ?? e.reason}`));

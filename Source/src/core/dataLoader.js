@@ -1,5 +1,5 @@
 /**
- * dataLoader.js — Đọc, kiểm tra và chuẩn hóa danh sách đăng ký thi.
+ * dataLoader.js — Đọc, kiểm tra và chuẩn hóa danh sách đăng ký thi (người A).
  *
  * Hai nguồn dữ liệu (nhập trực tiếp trên bảng, file Excel .xlsx) đều đi qua CÙNG một
  * quy trình kiểm tra (checkRows), nên quy tắc dữ liệu chỉ viết ở một chỗ.
@@ -14,6 +14,7 @@ import * as XLSX from 'xlsx';
  * @typedef {Object} Registration
  * @property {string} studentId  Mã sinh viên đã chuẩn hóa
  * @property {string} courseId   Mã môn đã chuẩn hóa
+ * @property {string} [courseName] Tên môn (không bắt buộc; chỉ có khi người dùng nhập)
  */
 
 /** Số lỗi tối đa liệt kê trong một thông báo, tránh thông báo quá dài. */
@@ -25,6 +26,8 @@ const MAX_ERRORS = 20;
  */
 const STUDENT_HEADERS = new Set(['studentid', 'mssv', 'masv', 'masinhvien']);
 const COURSE_HEADERS = new Set(['courseid', 'mamon', 'mamonhoc']);
+/** Cột tên môn: không bắt buộc. */
+const NAME_HEADERS = new Set(['coursename', 'tenmon', 'tenmonhoc', 'tenhocphan']);
 
 /**
  * Lỗi dữ liệu đầu vào: message dễ đọc để giao diện hiện thẳng cho người dùng,
@@ -72,18 +75,33 @@ export function normalizeCode(value) {
 }
 
 /**
+ * Chuẩn hóa tên môn: chuẩn Unicode NFC, cắt khoảng trắng, gộp khoảng trắng thừa.
+ * Giữ nguyên chữ hoa/thường vì tên môn chỉ để hiển thị.
+ * @param {unknown} value
+ * @returns {string}
+ */
+export function normalizeName(value) {
+  return String(value ?? '')
+    .normalize('NFC')
+    .trim()
+    .replace(/\s+/g, ' ');
+}
+
+/**
  * Tìm vị trí hai cột mã sinh viên và mã môn trong dòng tiêu đề.
  * @param {unknown[]} headerRow
- * @returns {{studentCol: number, courseCol: number}}
+ * @returns {{studentCol: number, courseCol: number, nameCol: number}}  nameCol = -1 nếu không có cột tên môn
  * @throws {DataError} nếu thiếu cột
  */
 function findColumns(headerRow) {
   let studentCol = -1;
   let courseCol = -1;
+  let nameCol = -1;
   headerRow.forEach((cell, index) => {
     const name = normalizeHeader(cell);
     if (studentCol === -1 && STUDENT_HEADERS.has(name)) studentCol = index;
     if (courseCol === -1 && COURSE_HEADERS.has(name)) courseCol = index;
+    if (nameCol === -1 && NAME_HEADERS.has(name)) nameCol = index;
   });
   const missing = [];
   if (studentCol === -1) missing.push('mã sinh viên (studentId, MSSV hoặc Mã SV)');
@@ -95,14 +113,16 @@ function findColumns(headerRow) {
       [{ line: 1, message: 'Thiếu cột' }],
     );
   }
-  return { studentCol, courseCol };
+  return { studentCol, courseCol, nameCol };
 }
 
 /**
  * Quy trình kiểm tra dùng chung cho cả ba nguồn dữ liệu.
  * Bỏ qua dòng trống hoàn toàn; báo lỗi ô trống và đăng ký trùng kèm số dòng.
  *
- * @param {{line: number, studentId: unknown, courseId: unknown}[]} rows
+ * Tên môn (nếu có) phải thống nhất: cùng một mã môn mà hai dòng ghi hai tên khác nhau là lỗi.
+ *
+ * @param {{line: number, studentId: unknown, courseId: unknown, courseName?: unknown}[]} rows
  *        Các dòng dữ liệu (không gồm tiêu đề), line là số dòng hiển thị cho người dùng.
  * @param {string} lineLabel  Cách gọi dòng trong thông báo, ví dụ "Dòng" hoặc "Dòng bảng nhập"
  * @returns {Registration[]}
@@ -114,12 +134,15 @@ function checkRows(rows, lineLabel) {
   const errors = [];
   // Khóa (mãSV, mãMôn) → dòng xuất hiện đầu tiên, để phát hiện đăng ký trùng trong O(1).
   const firstSeen = new Map();
+  // Mã môn → {tên, dòng đầu tiên ghi tên đó}, để phát hiện một môn bị ghi hai tên khác nhau.
+  const nameOf = new Map();
 
   for (const row of rows) {
     const studentId = normalizeCode(row.studentId);
     const courseId = normalizeCode(row.courseId);
+    const courseName = normalizeName(row.courseName);
 
-    if (studentId === '' && courseId === '') continue; // dòng trống: bỏ qua
+    if (studentId === '' && courseId === '' && courseName === '') continue; // dòng trống: bỏ qua
 
     if (studentId === '' || courseId === '') {
       const what = studentId === '' ? 'mã sinh viên' : 'mã môn';
@@ -138,6 +161,19 @@ function checkRows(rows, lineLabel) {
       });
       continue;
     }
+    if (courseName !== '') {
+      const known = nameOf.get(courseId);
+      if (known && known.name.toLowerCase() !== courseName.toLowerCase()) {
+        errors.push({
+          line: row.line,
+          message:
+            `${lineLabel} ${row.line}: môn ${courseId} có tên "${courseName}" khác với tên ` +
+            `"${known.name}" ở ${lineLabel.toLowerCase()} ${known.line}.`,
+        });
+        continue;
+      }
+      if (!known) nameOf.set(courseId, { name: courseName, line: row.line });
+    }
     firstSeen.set(key, row.line);
     registrations.push({ studentId, courseId });
   }
@@ -149,6 +185,11 @@ function checkRows(rows, lineLabel) {
   }
   if (registrations.length === 0) {
     throw new DataError('Không có dòng đăng ký nào. Hãy nhập ít nhất một dòng mã sinh viên, mã môn.');
+  }
+  // Gắn tên môn vào mọi dòng của môn đó (kể cả dòng không ghi tên), để chỉ cần ghi tên ở một dòng.
+  for (const r of registrations) {
+    const known = nameOf.get(r.courseId);
+    if (known) r.courseName = known.name;
   }
   return registrations;
 }
@@ -168,13 +209,14 @@ function tableToRegistrations(table, lineNumbers) {
   if (start >= table.length) {
     throw new DataError('Sheet đầu tiên không có dữ liệu.');
   }
-  const { studentCol, courseCol } = findColumns(table[start]);
+  const { studentCol, courseCol, nameCol } = findColumns(table[start]);
   const rows = [];
   for (let i = start + 1; i < table.length; i++) {
     rows.push({
       line: lineNumbers[i],
       studentId: table[i][studentCol],
       courseId: table[i][courseCol],
+      courseName: nameCol === -1 ? '' : table[i][nameCol],
     });
   }
   return checkRows(rows, 'Dòng');
@@ -219,16 +261,27 @@ export function parseRegistrationsExcel(arrayBuffer) {
 
 /**
  * Kiểm tra và chuẩn hóa dữ liệu người dùng nhập trực tiếp trên bảng của giao diện.
- * @param {{studentId?: unknown, courseId?: unknown}[]} rows  Các dòng theo thứ tự trên bảng
+ * @param {{studentId?: unknown, courseId?: unknown, courseName?: unknown}[]} rows  Các dòng theo thứ tự trên bảng
  * @returns {Registration[]}
  * @throws {DataError} kèm số dòng (đếm từ 1) nếu thiếu mã hoặc đăng ký trùng
  */
 export function validateRegistrations(rows) {
   if (!Array.isArray(rows)) throw new DataError('Dữ liệu nhập phải là một danh sách dòng.');
   return checkRows(
-    rows.map((r, i) => ({ line: i + 1, studentId: r?.studentId, courseId: r?.courseId })),
+    rows.map((r, i) => ({ line: i + 1, studentId: r?.studentId, courseId: r?.courseId, courseName: r?.courseName })),
     'Dòng',
   );
+}
+
+/**
+ * Bảng tra tên môn theo mã môn (chỉ gồm các môn có tên).
+ * @param {Registration[]} registrations
+ * @returns {Map<string, string>}
+ */
+export function courseNames(registrations) {
+  const names = new Map();
+  for (const r of registrations) if (r.courseName && !names.has(r.courseId)) names.set(r.courseId, r.courseName);
+  return names;
 }
 
 /**

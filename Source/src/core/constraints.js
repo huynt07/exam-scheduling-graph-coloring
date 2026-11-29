@@ -1,244 +1,258 @@
 /**
- * constraints.js — Cấu hình lịch thi và các ràng buộc mở rộng (người D).
+ * constraints.js — Cấu hình lịch thi và ràng buộc mở rộng (người D).
+ *
+ * Gồm: cấu hình mặc định, kiểm tra/chuẩn hóa cấu hình, lưu và đọc cấu hình bằng JSON,
+ * tính ngày thi bỏ qua ngày nghỉ, và sắp thứ tự màu vào ngày để giảm số sinh viên
+ * thi quá nhiều môn trong một ngày.
  *
  * File trong core/: không dùng document, window.
  */
 import { DataError } from './dataLoader.js';
 
 /**
- * @typedef {Object} Room
- * @property {string} id         mã phòng (viết hoa)
- * @property {number} capacity   sức chứa
- *
- * @typedef {Object} ScheduleConfig
- * @property {string} startDate                    ngày bắt đầu, dạng YYYY-MM-DD
- * @property {number} slotsPerDay                  số ca mỗi ngày
- * @property {string[]} slotTimes                  giờ bắt đầu từng ca (độ dài = slotsPerDay)
- * @property {Room[]} rooms                        danh sách phòng
- * @property {boolean} skipWeekends                bỏ thứ Bảy, Chủ nhật
- * @property {string[]} holidays                   các ngày nghỉ thêm, dạng YYYY-MM-DD
- * @property {number|null} maxExamsPerStudentPerDay  số môn tối đa của một sinh viên trong một ngày (null = không giới hạn)
- * @property {boolean} optimizeOrder               sắp lại thứ tự các ca để giảm số sinh viên vi phạm ràng buộc trên
+ * @typedef {Object} ExamConfig
+ * @property {string} startDate          Ngày thi đầu tiên, dạng YYYY-MM-DD
+ * @property {number} slotsPerDay        Số ca mỗi ngày
+ * @property {string[]} slotTimes        Giờ bắt đầu từng ca, ví dụ ["07:30", "09:30", "13:30"]
+ * @property {{id: string, capacity: number}[]} rooms  Danh sách phòng và sức chứa
+ * @property {string[]} holidays         Các ngày nghỉ, dạng YYYY-MM-DD
+ * @property {boolean} skipSundays       Không thi vào Chủ nhật
+ * @property {number | null} maxExamsPerDay  Số môn tối đa một sinh viên thi trong một ngày (null: không xét)
  */
 
-/** Giá trị mặc định. Cố ý để trống ngày bắt đầu và phòng: người dùng phải tự nhập. */
-export const DEFAULT_CONFIG = Object.freeze({
-  startDate: '',
-  slotsPerDay: 3,
-  slotTimes: ['07:30', '09:30', '13:30'],
-  rooms: [],
-  skipWeekends: true,
-  holidays: [],
-  maxExamsPerStudentPerDay: 2,
-  optimizeOrder: true,
-});
-
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const MAX_SCAN_DAYS = 3660; // chặn vòng lặp vô hạn khi mọi ngày đều là ngày nghỉ
-
-/**
- * Đổi chuỗi YYYY-MM-DD thành Date (UTC, tránh lệch múi giờ). Trả null nếu không phải ngày có thật.
- * @param {string} s
- * @returns {Date|null}
- */
-function parseIsoDate(s) {
-  if (typeof s !== 'string' || !ISO_DATE.test(s)) return null;
-  const d = new Date(`${s}T00:00:00Z`);
-  return Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== s ? null : d;
-}
-
-/**
- * Kiểm tra và chuẩn hóa config. Trường thiếu lấy từ DEFAULT_CONFIG.
- * @param {Partial<ScheduleConfig>} [raw]
- * @returns {ScheduleConfig}
- * @throws {DataError} nêu rõ trường sai
- */
-export function validateConfig(raw = {}) {
-  const c = { ...DEFAULT_CONFIG, ...raw };
-
-  if (!parseIsoDate(c.startDate)) {
-    throw new DataError('Ngày bắt đầu phải có dạng YYYY-MM-DD và là ngày có thật.');
-  }
-  if (!Number.isInteger(c.slotsPerDay) || c.slotsPerDay < 1) {
-    throw new DataError('Số ca mỗi ngày phải là số nguyên ≥ 1.');
-  }
-  if (!Array.isArray(c.slotTimes) || c.slotTimes.length !== c.slotsPerDay) {
-    throw new DataError(`Cần đúng ${c.slotsPerDay} giờ ca thi, hiện có ${c.slotTimes?.length ?? 0}.`);
-  }
-  if (!Array.isArray(c.rooms) || c.rooms.length === 0) {
-    throw new DataError('Cần ít nhất một phòng thi.');
-  }
-
-  const seen = new Set();
-  const rooms = c.rooms.map((r, i) => {
-    const id = String(r?.id ?? '').trim().toUpperCase();
-    const capacity = Number(r?.capacity);
-    if (id === '') throw new DataError(`Phòng thứ ${i + 1} thiếu mã phòng.`);
-    if (seen.has(id)) throw new DataError(`Mã phòng ${id} bị trùng.`);
-    if (!Number.isInteger(capacity) || capacity < 1) {
-      throw new DataError(`Sức chứa phòng ${id} phải là số nguyên ≥ 1.`);
-    }
-    seen.add(id);
-    return { id, capacity };
-  });
-
-  const holidays = (c.holidays ?? []).map((h) => {
-    if (!parseIsoDate(h)) throw new DataError(`Ngày nghỉ "${h}" không hợp lệ (cần YYYY-MM-DD).`);
-    return h;
-  });
-
-  const maxPerDay = c.maxExamsPerStudentPerDay;
-  if (maxPerDay !== null && (!Number.isInteger(maxPerDay) || maxPerDay < 1)) {
-    throw new DataError('Số môn tối đa mỗi sinh viên mỗi ngày phải là số nguyên ≥ 1 (hoặc để trống).');
-  }
-
+/** @returns {ExamConfig} cấu hình mặc định, người dùng sửa trên giao diện */
+export function defaultConfig() {
   return {
-    startDate: c.startDate,
-    slotsPerDay: c.slotsPerDay,
-    slotTimes: c.slotTimes.map(String),
-    rooms,
-    skipWeekends: Boolean(c.skipWeekends),
-    holidays,
-    maxExamsPerStudentPerDay: maxPerDay,
-    optimizeOrder: Boolean(c.optimizeOrder),
+    startDate: '',
+    slotsPerDay: 3,
+    slotTimes: ['07:30', '09:30', '13:30'],
+    rooms: [],
+    holidays: [],
+    skipSundays: true,
+    maxExamsPerDay: 2,
   };
 }
 
-/** Lưu config thành chuỗi JSON. */
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Kiểm tra chuỗi ngày YYYY-MM-DD có thật (không nhận 2026-02-30).
+ * @param {string} s
+ * @returns {boolean}
+ */
+export function isValidDate(s) {
+  if (typeof s !== 'string' || !DATE_RE.test(s)) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
+ * Kiểm tra và chuẩn hóa cấu hình. Ném DataError liệt kê mọi lỗi.
+ * @param {Partial<ExamConfig>} input
+ * @returns {ExamConfig}
+ */
+export function validateConfig(input) {
+  const c = { ...defaultConfig(), ...(input || {}) };
+  const errors = [];
+
+  if (!isValidDate(c.startDate)) errors.push('Ngày bắt đầu phải có dạng YYYY-MM-DD và là ngày có thật.');
+
+  const slots = Number(c.slotsPerDay);
+  if (!Number.isInteger(slots) || slots < 1 || slots > 10) errors.push('Số ca mỗi ngày phải là số nguyên từ 1 đến 10.');
+
+  const slotTimes = (c.slotTimes || []).map((t) => String(t).trim()).filter(Boolean);
+
+  const rooms = [];
+  const roomIds = new Set();
+  for (const r of c.rooms || []) {
+    const id = String(r.id ?? '').trim().toUpperCase();
+    const cap = Number(r.capacity);
+    if (id === '') {
+      errors.push('Có phòng chưa nhập mã.');
+    } else if (roomIds.has(id)) {
+      errors.push(`Phòng ${id} bị khai báo hai lần.`);
+    } else if (!Number.isInteger(cap) || cap < 1) {
+      errors.push(`Sức chứa phòng ${id} phải là số nguyên dương.`);
+    } else {
+      roomIds.add(id);
+      rooms.push({ id, capacity: cap });
+    }
+  }
+  if (rooms.length === 0) errors.push('Cần khai báo ít nhất một phòng thi.');
+
+  const holidays = [];
+  for (const h of c.holidays || []) {
+    const s = String(h).trim();
+    if (s === '') continue;
+    if (!isValidDate(s)) errors.push(`Ngày nghỉ "${s}" không hợp lệ (dạng YYYY-MM-DD).`);
+    else holidays.push(s);
+  }
+
+  let maxExamsPerDay = c.maxExamsPerDay;
+  if (maxExamsPerDay === '' || maxExamsPerDay === null || maxExamsPerDay === undefined) {
+    maxExamsPerDay = null;
+  } else {
+    maxExamsPerDay = Number(maxExamsPerDay);
+    if (!Number.isInteger(maxExamsPerDay) || maxExamsPerDay < 1) {
+      errors.push('Số môn tối đa mỗi ngày phải là số nguyên dương hoặc để trống.');
+    }
+  }
+
+  if (errors.length > 0) throw new DataError(`Cấu hình lịch thi có lỗi:\n${errors.join('\n')}`);
+  return {
+    startDate: c.startDate,
+    slotsPerDay: slots,
+    slotTimes,
+    rooms,
+    holidays: [...new Set(holidays)].sort(),
+    skipSundays: Boolean(c.skipSundays),
+    maxExamsPerDay,
+  };
+}
+
+/**
+ * Nhắc nhở về cấu hình hợp lệ nhưng có chỗ có thể chưa đúng ý người dùng (không chặn việc xếp lịch).
+ * Nhận dữ liệu thô từ form; bỏ qua những trường chưa nhập hoặc chưa hợp lệ (validateConfig sẽ báo lỗi).
+ * @param {{slotsPerDay?: unknown, slotTimes?: unknown[], maxExamsPerDay?: unknown}} config
+ * @returns {string[]}
+ */
+export function configHints(config) {
+  const hints = [];
+  const slots = Number(config.slotsPerDay);
+  if (!Number.isInteger(slots) || slots < 1) return hints;
+  const times = (config.slotTimes || []).map((t) => String(t).trim()).filter(Boolean);
+  if (times.length > 0 && times.length !== slots) {
+    hints.push(
+      times.length < slots
+        ? `Mỗi ngày có ${slots} ca nhưng mới khai báo ${times.length} giờ bắt đầu; ca thiếu giờ sẽ hiện "—".`
+        : `Khai báo ${times.length} giờ bắt đầu nhưng mỗi ngày chỉ có ${slots} ca; các giờ thừa bị bỏ qua.`,
+    );
+  }
+  const max = config.maxExamsPerDay;
+  if (max !== null && max !== undefined && max !== '' && Number.isInteger(Number(max)) && Number(max) >= slots) {
+    hints.push(
+      `Giới hạn ${Number(max)} môn/ngày không có tác dụng vì mỗi ngày chỉ có ${slots} ca. ` +
+        `Hãy để nhỏ hơn ${slots} nếu muốn giãn lịch cho sinh viên.`,
+    );
+  }
+  return hints;
+}
+
+/**
+ * Lưu cấu hình thành chuỗi JSON (để tải về và mở lại lần sau).
+ * @param {ExamConfig} config
+ * @returns {string}
+ */
 export function configToJson(config) {
   return JSON.stringify(config, null, 2);
 }
 
 /**
- * Đọc config từ chuỗi JSON (rồi kiểm tra như validateConfig).
+ * Đọc cấu hình từ chuỗi JSON rồi kiểm tra.
  * @param {string} text
- * @returns {ScheduleConfig}
- * @throws {DataError}
+ * @returns {ExamConfig}
  */
 export function configFromJson(text) {
-  let parsed;
+  let obj;
   try {
-    parsed = JSON.parse(text);
+    obj = JSON.parse(text);
   } catch {
     throw new DataError('File cấu hình không phải JSON hợp lệ.');
   }
-  return validateConfig(parsed);
+  return validateConfig(obj);
 }
 
 /**
- * Ngày thi thứ n (n = 0, 1, 2...) tính từ startDate, bỏ qua cuối tuần (nếu bật) và ngày nghỉ.
- * Bỏ qua ngày nghỉ ở đúng một chỗ này để scheduler không phải lo.
- * @param {ScheduleConfig} config  config đã qua validateConfig
- * @param {number} n
- * @returns {string} YYYY-MM-DD
+ * Danh sách `count` ngày thi liên tiếp kể từ startDate, bỏ ngày nghỉ và Chủ nhật (nếu chọn).
+ * Dùng giờ UTC để không bị lệch ngày theo múi giờ của máy.
+ * @param {ExamConfig} config
+ * @param {number} count
+ * @returns {string[]}
  */
-export function nthExamDay(config, n) {
-  const off = new Set(config.holidays);
-  const d = parseIsoDate(config.startDate);
-  let count = -1;
-  for (let scanned = 0; scanned < MAX_SCAN_DAYS; scanned++) {
-    const iso = d.toISOString().slice(0, 10);
-    const dow = d.getUTCDay(); // 0 = Chủ nhật, 6 = thứ Bảy
-    const isOff = off.has(iso) || (config.skipWeekends && (dow === 0 || dow === 6));
-    if (!isOff && ++count === n) return iso;
+export function examDates(config, count) {
+  const holidays = new Set(config.holidays);
+  const dates = [];
+  const d = new Date(`${config.startDate}T00:00:00Z`);
+  while (dates.length < count) {
+    const s = d.toISOString().slice(0, 10);
+    const isSunday = d.getUTCDay() === 0;
+    if (!holidays.has(s) && !(config.skipSundays && isSunday)) dates.push(s);
     d.setUTCDate(d.getUTCDate() + 1);
   }
-  throw new DataError('Không tìm đủ ngày thi: hầu hết các ngày đều là ngày nghỉ. Hãy kiểm tra lại cấu hình.');
+  return dates;
 }
 
 /**
- * Đếm sinh viên có nhiều hơn maxPerDay môn trong cùng một ngày.
+ * Sắp thứ tự các màu vào ngày để giảm số lần sinh viên thi quá maxPerDay môn/ngày.
+ * Tham lam theo từng ngày: lần lượt chọn màu còn lại làm tăng vi phạm ít nhất
+ * (hòa thì màu có số nhỏ hơn), đủ slotsPerDay màu thì sang ngày mới.
+ * Không thay đổi phép tô màu nên lịch vẫn không trùng ca.
+ *
+ * @param {Map<string, number>} colors  mã môn → màu
+ * @param {{studentId: string, courseId: string}[]} registrations
+ * @param {number} slotsPerDay
+ * @param {number | null} maxPerDay  null: giữ thứ tự 0, 1, 2, ...
+ * @returns {number[]} thứ tự các màu
+ */
+export function orderColorsByDay(colors, registrations, slotsPerDay, maxPerDay) {
+  const colorList = [...new Set(colors.values())].sort((a, b) => a - b);
+  if (!maxPerDay) return colorList;
+
+  // Màu → danh sách sinh viên có môn mang màu đó (mỗi SV tối đa một môn mỗi màu).
+  const studentsByColor = new Map(colorList.map((c) => [c, []]));
+  for (const { studentId, courseId } of registrations) {
+    if (colors.has(courseId)) studentsByColor.get(colors.get(courseId)).push(studentId);
+  }
+
+  const remaining = new Set(colorList);
+  const order = [];
+  let dayCount = new Map(); // SV → số môn đã xếp trong ngày đang xét
+  while (remaining.size > 0) {
+    if (order.length % slotsPerDay === 0) dayCount = new Map();
+    let best = null;
+    let bestCost = Infinity;
+    for (const c of remaining) {
+      let cost = 0;
+      for (const s of studentsByColor.get(c)) {
+        if ((dayCount.get(s) ?? 0) >= maxPerDay) cost++;
+      }
+      if (cost < bestCost) {
+        best = c;
+        bestCost = cost;
+      }
+    }
+    order.push(best);
+    remaining.delete(best);
+    for (const s of studentsByColor.get(best)) dayCount.set(s, (dayCount.get(s) ?? 0) + 1);
+  }
+  return order;
+}
+
+/**
+ * Đếm số sinh viên thi quá maxPerDay môn trong ít nhất một ngày.
  * @param {{course: string, date: string}[]} schedule
  * @param {{studentId: string, courseId: string}[]} registrations
- * @param {number|null} maxPerDay  null = không giới hạn
- * @returns {{studentId: string, date: string, count: number}[]}
+ * @param {number | null} maxPerDay
+ * @returns {{students: number, examples: {studentId: string, date: string, count: number}[]}}
  */
-export function findDailyOverload(schedule, registrations, maxPerDay) {
-  if (maxPerDay === null || maxPerDay === undefined) return [];
+export function countDailyOverload(schedule, registrations, maxPerDay) {
+  if (!maxPerDay) return { students: 0, examples: [] };
   const dateOf = new Map(schedule.map((e) => [e.course, e.date]));
-  /** @type {Map<string, Map<string, number>>} */
-  const perStudent = new Map();
+  const perDay = new Map(); // "SV|ngày" → số môn
   for (const { studentId, courseId } of registrations) {
     const date = dateOf.get(courseId);
-    if (date === undefined) continue;
-    if (!perStudent.has(studentId)) perStudent.set(studentId, new Map());
-    const days = perStudent.get(studentId);
-    days.set(date, (days.get(date) ?? 0) + 1);
+    if (!date) continue;
+    const key = `${studentId}|${date}`;
+    perDay.set(key, (perDay.get(key) ?? 0) + 1);
   }
-  const result = [];
-  for (const [studentId, days] of perStudent) {
-    for (const [date, count] of days) if (count > maxPerDay) result.push({ studentId, date, count });
-  }
-  return result.sort((a, b) => (a.studentId < b.studentId ? -1 : a.studentId > b.studentId ? 1 : a.date < b.date ? -1 : 1));
-}
-
-/**
- * Sắp lại thứ tự các nhóm màu (mỗi nhóm = một ca thi) để giảm số lượt "sinh viên vượt giới hạn môn mỗi ngày".
- * Hoán đổi vị trí của hai nhóm không làm hai môn kề nhau rơi vào cùng ca, nên lịch vẫn hợp lệ.
- * Leo đồi: duyệt mọi cặp theo thứ tự cố định, nhận hoán đổi nếu chi phí giảm hẳn (kết quả luôn xác định).
- * Chi phí ước lượng với vị trí = chỉ số nhóm (chưa tính ca phụ).
- *
- * @param {string[][]} groups  groups[i] = các môn của ca thứ i
- * @param {{studentId: string, courseId: string}[]} registrations
- * @param {ScheduleConfig} config
- * @returns {string[][]} thứ tự mới của các nhóm
- */
-export function orderGroups(groups, registrations, config) {
-  const maxPerDay = config.maxExamsPerStudentPerDay;
-  if (!config.optimizeOrder || maxPerDay === null || groups.length < 2) return groups;
-
-  const groupOf = new Map();
-  groups.forEach((g, i) => g.forEach((course) => groupOf.set(course, i)));
-
-  // Mỗi sinh viên → danh sách chỉ số nhóm của các môn họ thi.
-  /** @type {Map<string, number[]>} */
-  const byStudent = new Map();
-  for (const { studentId, courseId } of registrations) {
-    if (!groupOf.has(courseId)) continue;
-    if (!byStudent.has(studentId)) byStudent.set(studentId, []);
-    byStudent.get(studentId).push(groupOf.get(courseId));
-  }
-  const lists = [...byStudent.values()].filter((l) => l.length > maxPerDay); // chỉ những SV có thể vi phạm
-
-  const k = groups.length;
-  const perDay = config.slotsPerDay;
-  const position = Array.from({ length: k }, (_, i) => i); // position[g] = vị trí hiện tại của nhóm g
-
-  const cost = () => {
-    let total = 0;
-    for (const list of lists) {
-      const counts = new Map();
-      for (const g of list) {
-        const day = Math.floor(position[g] / perDay);
-        const n = (counts.get(day) ?? 0) + 1;
-        counts.set(day, n);
-        if (n > maxPerDay) total++;
-      }
+  const over = new Set();
+  const examples = [];
+  for (const [key, count] of perDay) {
+    if (count > maxPerDay) {
+      const [studentId, date] = key.split('|');
+      over.add(studentId);
+      if (examples.length < 5) examples.push({ studentId, date, count });
     }
-    return total;
-  };
-
-  let best = cost();
-  for (let pass = 0; pass < 20 && best > 0; pass++) {
-    let improved = false;
-    for (let a = 0; a < k; a++) {
-      for (let b = a + 1; b < k; b++) {
-        [position[a], position[b]] = [position[b], position[a]];
-        const c = cost();
-        if (c < best) {
-          best = c;
-          improved = true;
-        } else {
-          [position[a], position[b]] = [position[b], position[a]];
-        }
-      }
-    }
-    if (!improved) break;
   }
-
-  const ordered = new Array(k);
-  groups.forEach((g, i) => {
-    ordered[position[i]] = g;
-  });
-  return ordered;
+  return { students: over.size, examples };
 }

@@ -6,6 +6,7 @@ import {
   parseRegistrationsExcel,
   validateRegistrations,
   summarizeRegistrations,
+  courseNames,
 } from '../src/core/dataLoader.js';
 import { loadFixture, makeXlsx } from './helpers/fixtures.js';
 
@@ -126,6 +127,40 @@ describe('validateRegistrations (nhập trực tiếp)', () => {
   it('từ chối đầu vào không phải mảng hoặc toàn dòng trống', () => {
     expect(() => validateRegistrations(null)).toThrow(DataError);
     expect(() => validateRegistrations([{ studentId: '', courseId: '' }])).toThrow(/Không có dòng/);
+  });
+});
+
+describe('tên môn (không bắt buộc)', () => {
+  it('nhập trực tiếp: tên chỉ cần ghi ở một dòng, được gắn cho mọi dòng cùng môn', () => {
+    const regs = validateRegistrations([
+      { studentId: 'SV01', courseId: 'gt', courseName: '' },
+      { studentId: 'SV02', courseId: 'GT', courseName: '  Giải   tích 1 ' },
+      { studentId: 'SV02', courseId: 'CTDL' },
+    ]);
+    expect(regs[0]).toEqual({ studentId: 'SV01', courseId: 'GT', courseName: 'Giải tích 1' });
+    expect(regs[2]).toEqual({ studentId: 'SV02', courseId: 'CTDL' });
+    expect(courseNames(regs)).toEqual(new Map([['GT', 'Giải tích 1']]));
+  });
+
+  it('báo lỗi khi một môn có hai tên khác nhau (không phân biệt hoa thường)', () => {
+    expect(() => validateRegistrations([
+      { studentId: 'SV01', courseId: 'GT', courseName: 'Giải tích 1' },
+      { studentId: 'SV02', courseId: 'GT', courseName: 'GIẢI TÍCH 1' },
+    ])).not.toThrow();
+    expect(() => validateRegistrations([
+      { studentId: 'SV01', courseId: 'GT', courseName: 'Giải tích 1' },
+      { studentId: 'SV02', courseId: 'GT', courseName: 'Giải tích 2' },
+    ])).toThrow(/Dòng 2: môn GT có tên "Giải tích 2" khác với tên "Giải tích 1" ở dòng 1/);
+  });
+
+  it('dòng chỉ có tên môn mà thiếu mã thì báo lỗi', () => {
+    expect(() => validateRegistrations([{ studentId: '', courseId: '', courseName: 'Giải tích' }])).toThrow(/thiếu mã sinh viên/);
+  });
+
+  it('file Excel có cột Tên môn', () => {
+    expect(parse([['MSSV', 'Mã môn', 'Tên môn học'], ['SV01', 'GT', 'Giải tích']])).toEqual([
+      { studentId: 'SV01', courseId: 'GT', courseName: 'Giải tích' },
+    ]);
   });
 });
 

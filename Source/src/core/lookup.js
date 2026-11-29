@@ -1,5 +1,5 @@
 /**
- * lookup.js — Tra cứu lịch thi theo mã sinh viên.
+ * lookup.js — Tra cứu lịch thi theo mã sinh viên (người C).
  *
  * File trong core/: không dùng document, window.
  */
