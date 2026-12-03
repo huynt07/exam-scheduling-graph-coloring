@@ -28,14 +28,21 @@ describe('chuẩn hóa', () => {
 });
 
 describe('parseRegistrationsExcel', () => {
-  it('đọc bộ nhỏ', () => {
-    const regs = loadFixture('small.xlsx');
-    expect(regs).toHaveLength(19);
-    expect(regs[0]).toEqual({ studentId: 'SV01', courseId: 'CTDL' });
+  it('đọc bộ nhỏ (DuLieuNho): 71 dòng, có tên môn', () => {
+    const regs = loadFixture('DuLieuNho.xlsx');
+    expect(regs).toHaveLength(71);
+    expect(regs[0]).toEqual({ studentId: '51.01.103.320', courseId: 'COMP1016', courseName: 'Cấu trúc dữ liệu' });
   });
 
   it('đọc file kiểu Việt Nam: cột MSSV/Mã môn, khoảng trắng thừa, chữ thường, dòng trống, số 0 đầu', () => {
-    expect(loadFixture('vietnamese.xlsx')).toEqual([
+    const bytes = makeXlsx([
+      ['STT', 'MSSV', 'Mã môn'],
+      [1, '  0123 ', ' it001'],
+      [2, '0123', 'IT002 '],
+      [],
+      [3, '0456', 'it001'],
+    ]);
+    expect(parseRegistrationsExcel(bytes)).toEqual([
       { studentId: '0123', courseId: 'IT001' },
       { studentId: '0123', courseId: 'IT002' },
       { studentId: '0456', courseId: 'IT001' },
@@ -120,7 +127,7 @@ describe('validateRegistrations (nhập trực tiếp)', () => {
   });
 
   it('hai cách nhập cho cùng kết quả', () => {
-    const fromFile = loadFixture('small.xlsx');
+    const fromFile = loadFixture('DuLieuNho.xlsx');
     expect(validateRegistrations(fromFile.map((r) => ({ ...r })))).toEqual(fromFile);
   });
 
@@ -165,7 +172,10 @@ describe('tên môn (không bắt buộc)', () => {
 });
 
 describe('summarizeRegistrations', () => {
-  it('đếm số sinh viên, số môn, số dòng của bộ nhỏ', () => {
-    expect(summarizeRegistrations(loadFixture('small.xlsx'))).toEqual({ students: 10, courses: 8, rows: 19 });
+  it('đếm số sinh viên, số môn, số dòng của các bộ mẫu', () => {
+    expect(summarizeRegistrations(loadFixture('DuLieuNho.xlsx'))).toEqual({ students: 24, courses: 5, rows: 71 });
+    expect(summarizeRegistrations(loadFixture('DuLieuVua.xlsx'))).toEqual({ students: 150, courses: 12, rows: 585 });
+    expect(summarizeRegistrations(loadFixture('DuLieuLon.xlsx'))).toEqual({ students: 800, courses: 21, rows: 3231 });
+    expect(summarizeRegistrations(loadFixture('DuLieu_HaiThuatToanKhacMau.xlsx'))).toEqual({ students: 80, courses: 25, rows: 198 });
   });
 });

@@ -13,12 +13,20 @@ import {
   formatAdjacencyMatrix,
   graphStats,
 } from '../src/core/graphBuilder.js';
-import { loadFixture, fixtureText } from './helpers/fixtures.js';
+import { loadFixture } from './helpers/fixtures.js';
 
-const small = () => buildGraph(loadFixture('small.xlsx'));
+const small = () => buildGraph(loadFixture('DuLieuNho.xlsx'));
 
-describe('buildGraph trên bộ nhỏ', () => {
-  const expected = JSON.parse(fixtureText('small.expected.json'));
+const NHO = ['COMP1016', 'COMP1018', 'COMP1019', 'COMP1501', 'COMP1701'];
+
+describe('buildGraph trên bộ nhỏ (DuLieuNho: 5 môn, 24 SV)', () => {
+  // Mọi cặp môn đều có SV chung nên đồ thị là K5.
+  const expected = {
+    adjacency: Object.fromEntries(NHO.map((v) => [v, NHO.filter((u) => u !== v)])),
+    vertices: 5,
+    edges: 10,
+    maxDegree: 4,
+  };
 
   it('khớp danh sách kề lập bằng tay', () => {
     const graph = small();
@@ -33,8 +41,8 @@ describe('buildGraph trên bộ nhỏ', () => {
     expect(countVertices(graph)).toBe(expected.vertices);
     expect(countEdges(graph)).toBe(expected.edges);
     expect(maxDegree(graph)).toBe(expected.maxDegree);
-    expect(degree(graph, 'GT')).toBe(4);
-    expect(degrees(graph).get('CSDL')).toBe(2);
+    expect(degree(graph, 'COMP1016')).toBe(4);
+    expect(degrees(graph).get('COMP1701')).toBe(4);
   });
 
   it('đồ thị đối xứng và không có khuyên', () => {
@@ -46,10 +54,14 @@ describe('buildGraph trên bộ nhỏ', () => {
   });
 
   it('môn không trùng sinh viên với môn nào vẫn là đỉnh cô lập', () => {
-    const graph = small();
-    expect(graph.has('TA')).toBe(true);
-    expect(graph.get('TA').size).toBe(0);
+    const graph = buildGraph([
+      { studentId: 'SV1', courseId: 'A' }, { studentId: 'SV1', courseId: 'B' },
+      { studentId: 'SV2', courseId: 'C' },
+    ]);
+    expect(graph.has('C')).toBe(true);
+    expect(graph.get('C').size).toBe(0);
     expect(graphStats(graph).isolated).toBe(1);
+    expect(graphStats(small()).isolated).toBe(0);
   });
 
   it('đỉnh được sắp theo mã môn tăng dần', () => {
@@ -58,29 +70,29 @@ describe('buildGraph trên bộ nhỏ', () => {
 
   it('ma trận kề đối xứng, đường chéo bằng 0, tổng = 2|E|', () => {
     const { vertices, matrix } = toAdjacencyMatrix(small());
-    expect(vertices).toHaveLength(8);
+    expect(vertices).toHaveLength(5);
     let sum = 0;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 5; i++) {
       expect(matrix[i][i]).toBe(0);
-      for (let j = 0; j < 8; j++) {
+      for (let j = 0; j < 5; j++) {
         expect(matrix[i][j]).toBe(matrix[j][i]);
         sum += matrix[i][j];
       }
     }
-    expect(sum).toBe(22);
+    expect(sum).toBe(20);
   });
 
   it('getEdges liệt kê mỗi cạnh một lần', () => {
     const edges = getEdges(small());
-    expect(edges).toHaveLength(11);
-    expect(edges[0]).toEqual(['CSDL', 'MMT']);
+    expect(edges).toHaveLength(10);
+    expect(edges[0]).toEqual(['COMP1016', 'COMP1018']);
   });
 
   it('in được danh sách kề và ma trận kề', () => {
     const graph = small();
-    expect(formatAdjacencyList(graph)).toContain('GT: CTDL, LTDT, TRR, XSTK');
-    expect(formatAdjacencyList(graph)).toContain('TA: (không kề môn nào)');
-    expect(formatAdjacencyMatrix(graph).split('\n')).toHaveLength(9);
+    expect(formatAdjacencyList(graph)).toContain('COMP1016: COMP1018, COMP1019, COMP1501, COMP1701');
+    expect(formatAdjacencyList(buildGraph([{ studentId: 'SV1', courseId: 'A' }]))).toContain('A: (không kề môn nào)');
+    expect(formatAdjacencyMatrix(graph).split('\n')).toHaveLength(6);
   });
 });
 
@@ -122,16 +134,19 @@ describe('buildGraph các trường hợp biên', () => {
   });
 });
 
-describe('buildGraph trên bộ lớn', () => {
-  it('chạy nhanh và cho đồ thị hợp lệ', () => {
-    const regs = loadFixture('large.xlsx');
+describe('buildGraph trên các bộ dữ liệu mẫu lớn hơn', () => {
+  it.each([
+    ['DuLieuVua.xlsx', 12, 51, 11],
+    ['DuLieuLon.xlsx', 21, 154, 20],
+    ['DuLieu_HaiThuatToanKhacMau.xlsx', 25, 103, 14],
+  ])('%s: đúng số đỉnh, cạnh, bậc lớn nhất; chạy nhanh; đồ thị đối xứng', (file, v, e, delta) => {
+    const regs = loadFixture(file);
     const t0 = performance.now();
     const g = buildGraph(regs);
     const ms = performance.now() - t0;
     const stats = graphStats(g);
-    expect(stats.vertices).toBe(190); // 8 ngành × 20 môn + 30 môn chung
-    expect(stats.edges).toBeGreaterThan(0);
-    for (const [u, ns] of g) for (const v of ns) expect(g.get(v).has(u)).toBe(true);
+    expect([stats.vertices, stats.edges, stats.maxDegree]).toEqual([v, e, delta]);
+    for (const [u, ns] of g) for (const w of ns) expect(g.get(w).has(u)).toBe(true);
     expect(ms).toBeLessThan(1000);
   });
 });

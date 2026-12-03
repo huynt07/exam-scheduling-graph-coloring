@@ -9,9 +9,6 @@ import { parseRegistrationsExcel } from '../../src/core/dataLoader.js';
 /** Đọc nguyên byte của một file trong tests/fixtures/. */
 export const fixtureBytes = (name) => new Uint8Array(readFileSync(new URL(`../fixtures/${name}`, import.meta.url)));
 
-/** Đọc file chữ (JSON) trong tests/fixtures/. */
-export const fixtureText = (name) => readFileSync(new URL(`../fixtures/${name}`, import.meta.url), 'utf8');
-
 /** Đọc một fixture .xlsx thành danh sách đăng ký đã kiểm tra. */
 export const loadFixture = (name) => parseRegistrationsExcel(fixtureBytes(name));
 

@@ -12,7 +12,7 @@ import { exportSchedule, rowsToXlsxBlob } from '../src/core/exporter.js';
 import { generateRegistrations } from './helpers/randomData.js';
 import { loadFixture } from './helpers/fixtures.js';
 
-const regsSmall = () => loadFixture('small.xlsx');
+const regsSmall = () => loadFixture('DuLieuNho.xlsx');
 const baseConfig = (over = {}) => ({
   startDate: '2026-12-07', // thứ Hai
   slotsPerDay: 3,
@@ -25,10 +25,10 @@ const baseConfig = (over = {}) => ({
 });
 
 describe('compare.js', () => {
-  it('cận dưới, cận trên của bộ nhỏ', () => {
+  it('cận dưới, cận trên của bộ nhỏ (K5)', () => {
     const g = buildGraph(regsSmall());
-    expect(lowerBound(g)).toBe(4);
-    expect(greedyClique(g).sort()).toEqual(['CTDL', 'GT', 'LTDT', 'TRR']);
+    expect(lowerBound(g)).toBe(5);
+    expect(greedyClique(g).sort()).toEqual(['COMP1016', 'COMP1018', 'COMP1019', 'COMP1501', 'COMP1701']);
     expect(upperBound(g)).toBe(5);
     expect(upperBound(new Map())).toBe(0);
   });
@@ -75,13 +75,13 @@ describe('constraints.js', () => {
 });
 
 describe('scheduler.js', () => {
-  it('bộ nhỏ: 4 màu, 3 ca/ngày → 2 ngày, không ai trùng ca, phòng hợp lệ', () => {
+  it('bộ nhỏ: 5 màu, 3 ca/ngày → 2 ngày, không ai trùng ca, phòng hợp lệ', () => {
     const regs = regsSmall();
     const colors = dsatur(buildGraph(regs));
     const cfg = baseConfig({ rooms: [{ id: 'A101', capacity: 10 }, { id: 'A102', capacity: 10 }, { id: 'A103', capacity: 10 }, { id: 'A104', capacity: 10 }] });
     const { schedule, warnings, days, periods } = buildSchedule(colors, regs, cfg);
-    expect(schedule).toHaveLength(8);
-    expect(periods).toBe(4);
+    expect(schedule).toHaveLength(5);
+    expect(periods).toBe(5);
     expect(days).toBe(2);
     expect(warnings).toEqual([]);
     expect(checkScheduleByStudent(schedule, regs).valid).toBe(true);
@@ -136,14 +136,14 @@ describe('scheduler.js', () => {
     expect(checkScheduleByStudent(ordered.schedule, regs).valid).toBe(true);
   });
   it('bộ lớn: lịch hợp lệ với cả hai thuật toán', () => {
-    const regs = loadFixture('large.xlsx');
+    const regs = loadFixture('DuLieuLon.xlsx');
     const g = buildGraph(regs);
     const rooms = Array.from({ length: 20 }, (_, i) => ({ id: `P${i + 1}`, capacity: 60 }));
     for (const colors of [welshPowell(g), dsatur(g)]) {
       const { schedule } = buildSchedule(colors, regs, baseConfig({ rooms, maxExamsPerDay: 2 }));
       expect(checkScheduleByStudent(schedule, regs).valid).toBe(true);
       expect(checkRooms(schedule, rooms).valid).toBe(true);
-      expect(slotSummary(schedule).reduce((s, x) => s + x.courses, 0)).toBe(190);
+      expect(slotSummary(schedule).reduce((s, x) => s + x.courses, 0)).toBe(21);
     }
   });
 });
@@ -151,12 +151,12 @@ describe('scheduler.js', () => {
 describe('validator.checkScheduleByStudent', () => {
   it('bắt lịch cố tình xếp trùng ca và môn bị thiếu', () => {
     const regs = regsSmall();
-    const schedule = [...new Set(regs.map((r) => r.courseId))].filter((c) => c !== 'TA')
+    const schedule = [...new Set(regs.map((r) => r.courseId))].filter((c) => c !== 'COMP1701')
       .map((c) => ({ course: c, date: '2026-12-07', slot: 1, rooms: [] }));
     const r = checkScheduleByStudent(schedule, regs);
     expect(r.valid).toBe(false);
-    expect(r.conflicts.some((c) => c.studentId === 'SV01')).toBe(true);
-    expect(r.missing).toEqual(['TA']);
+    expect(r.conflicts.length).toBeGreaterThan(0);
+    expect(r.missing).toEqual(['COMP1701']);
   });
 });
 
@@ -164,9 +164,9 @@ describe('lookup.js', () => {
   const regs = regsSmall();
   const cfg = baseConfig({ rooms: [{ id: 'P1', capacity: 50 }, { id: 'P2', capacity: 50 }, { id: 'P3', capacity: 50 }] });
   const { schedule } = buildSchedule(dsatur(buildGraph(regs)), regs, cfg);
-  it('tra đúng các môn của sinh viên, sắp theo ngày và ca; nhận mã viết thường', () => {
-    const rows = lookupStudent(schedule, regs, ' sv01 ');
-    expect(rows.map((r) => r.course).sort()).toEqual(['CTDL', 'GT', 'TRR']);
+  it('tra đúng các môn của sinh viên, sắp theo ngày và ca; bỏ khoảng trắng thừa', () => {
+    const rows = lookupStudent(schedule, regs, ' 51.01.103.320 ');
+    expect(rows.map((r) => r.course).sort()).toEqual(['COMP1016', 'COMP1701']);
     for (let i = 1; i < rows.length; i++) expect(rows[i].period).toBeGreaterThan(rows[i - 1].period);
   });
   it('báo rõ khi mã không tồn tại hoặc để trống', () => {
