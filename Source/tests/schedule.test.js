@@ -4,12 +4,10 @@ import { buildGraph } from '../src/core/graphBuilder.js';
 import { welshPowell } from '../src/core/welshPowell.js';
 import { dsatur } from '../src/core/dsatur.js';
 import { checkScheduleByStudent, checkRooms } from '../src/core/validator.js';
-import { compareAlgorithms, lowerBound, upperBound, greedyClique, improvementPercent } from '../src/core/compare.js';
 import { lookupStudent } from '../src/core/lookup.js';
 import { buildSchedule, slotSummary } from '../src/core/scheduler.js';
 import { validateConfig, configToJson, configFromJson, examDates, isValidDate, configHints } from '../src/core/constraints.js';
 import { exportSchedule, rowsToXlsxBlob } from '../src/core/exporter.js';
-import { generateRegistrations } from './helpers/randomData.js';
 import { loadFixture } from './helpers/fixtures.js';
 
 const regsSmall = () => loadFixture('DuLieuNho.xlsx');
@@ -22,40 +20,6 @@ const baseConfig = (over = {}) => ({
   skipSundays: true,
   maxExamsPerDay: null,
   ...over,
-});
-
-describe('compare.js', () => {
-  it('cận dưới, cận trên của bộ nhỏ (K5)', () => {
-    const g = buildGraph(regsSmall());
-    expect(lowerBound(g)).toBe(5);
-    expect(greedyClique(g).sort()).toEqual(['COMP1016', 'COMP1018', 'COMP1019', 'COMP1501', 'COMP1701']);
-    expect(upperBound(g)).toBe(5);
-    expect(upperBound(new Map())).toBe(0);
-  });
-  it('compareAlgorithms: kết quả hợp lệ, nằm giữa hai cận', () => {
-    for (const regs of [regsSmall(), generateRegistrations(7, { students: 800, courses: 80, coursesPerStudent: [2, 5] })]) {
-      const g = buildGraph(regs);
-      const cmp = compareAlgorithms(g, { repeat: 3 });
-      expect(cmp.results.map((r) => r.name)).toEqual(['Welsh-Powell', 'DSATUR']);
-      for (const r of cmp.results) {
-        expect(r.valid).toBe(true);
-        expect(r.colorCount).toBeGreaterThanOrEqual(cmp.lowerBound);
-        expect(r.colorCount).toBeLessThanOrEqual(cmp.upperBound);
-        expect(r.timeMs).toBeGreaterThanOrEqual(0);
-      }
-    }
-  });
-  it('cùng seed cho cùng dữ liệu và cùng số màu', () => {
-    const opt = { students: 300, courses: 40, coursesPerStudent: 4 };
-    expect(generateRegistrations(5, opt)).toEqual(generateRegistrations(5, opt));
-    expect(generateRegistrations(5, opt)).not.toEqual(generateRegistrations(6, opt));
-    const a = compareAlgorithms(buildGraph(generateRegistrations(5, opt)), { repeat: 1 });
-    const b = compareAlgorithms(buildGraph(generateRegistrations(5, opt)), { repeat: 1 });
-    expect(a.results.map((r) => r.colorCount)).toEqual(b.results.map((r) => r.colorCount));
-  });
-  it('improvementPercent', () => {
-    expect(improvementPercent(10, 8)).toBe(20);
-  });
 });
 
 describe('constraints.js', () => {
@@ -209,8 +173,8 @@ describe('exporter.js', () => {
     expect((await exportSchedule(schedule)).type).toMatch(/spreadsheetml/);
     await expect(exportSchedule(schedule, 'csv')).rejects.toThrow(/chỉ xuất file Excel/);
   });
-  it('rowsToXlsxBlob tạo được sheet bất kỳ (dùng cho bảng so sánh)', async () => {
-    const rows = await readBlob(rowsToXlsxBlob([['Thuật toán', 'Số màu'], ['DSATUR', 4]], 'SoSanh'), 'SoSanh');
-    expect(rows).toEqual([['Thuật toán', 'Số màu'], ['DSATUR', 4]]);
+  it('rowsToXlsxBlob tạo được sheet bất kỳ', async () => {
+    const rows = await readBlob(rowsToXlsxBlob([['Mã môn', 'Số SV'], ['GT', 4]], 'Sheet1'), 'Sheet1');
+    expect(rows).toEqual([['Mã môn', 'Số SV'], ['GT', 4]]);
   });
 });

@@ -77,7 +77,7 @@ for (const [name, algo] of [['Welsh-Powell', welshPowell], ['DSATUR', dsatur]]) 
   });
 }
 
-describe('so sánh hành vi hai thuật toán', () => {
+describe('hành vi của từng thuật toán trên dữ liệu đặc biệt', () => {
   it('thứ tự Welsh-Powell: bậc giảm dần, hòa thì mã tăng dần', () => {
     expect(welshPowellOrder(small())).toEqual(['COMP1016', 'COMP1018', 'COMP1019', 'COMP1501', 'COMP1701']);
   });

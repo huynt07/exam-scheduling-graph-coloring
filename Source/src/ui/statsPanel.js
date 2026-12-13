@@ -1,17 +1,14 @@
 /**
- * statsPanel.js — Hiển thị bảng lịch thi, bảng so sánh, thống kê ca, cảnh báo, tra cứu (người E).
+ * statsPanel.js — Hiển thị bảng lịch thi, thống kê ca, cảnh báo, tra cứu (người E).
  *
  * Mọi chữ lấy từ dữ liệu người dùng đều được chèn bằng .text() của jQuery để không bị
  * hiểu nhầm thành HTML.
  */
 import $ from 'jquery';
 import { colorFor, legendItems } from './visualizer.js';
-import { improvementPercent } from '../core/compare.js';
 
 /** Tạo một ô bảng với nội dung chữ. */
 const td = (text, cls = '') => $('<td>').addClass(cls).text(text);
-const fmtMs = (ms) => (ms < 0.01 ? '< 0,01' : ms.toFixed(ms < 1 ? 3 : 2).replace('.', ','));
-const fmtPct = (x) => `${x.toFixed(1).replace('.', ',')}%`;
 const viDate = (iso) => {
   const [y, m, d] = iso.split('-');
   return `${d}/${m}/${y}`;
@@ -106,58 +103,6 @@ export function renderWarnings($el, warnings) {
   const $ul = $('<ul>').addClass('mb-0');
   for (const w of warnings) $ul.append($('<li>').text(w));
   $el.append($('<div>').addClass('alert alert-warning').append($('<strong>').text('Cảnh báo'), $ul));
-}
-
-/**
- * Bảng so sánh hai thuật toán và hai cận.
- * @param {JQuery} $el
- * @param {ReturnType<typeof import('../core/compare.js').compareAlgorithms>} cmp
- * @param {number} repeat
- */
-export function renderComparison($el, cmp, repeat) {
-  const $t = $('<table>').addClass('table table-sm table-bordered align-middle mb-2');
-  $t.append($('<thead>').addClass('table-light').append($('<tr>').append(
-    $('<th>').text('Thuật toán'), $('<th>').addClass('text-end').text('Số màu (số ca)'),
-    $('<th>').addClass('text-end').text(`Thời gian TB (ms, ${repeat} lần)`),
-    $('<th>').addClass('text-end').text('Lệch so với cận dưới'), $('<th>').text('Hợp lệ'),
-  )));
-  const $tb = $('<tbody>');
-  for (const r of cmp.results) {
-    $tb.append($('<tr>').append(
-      td(r.name), td(r.colorCount, 'text-end'), td(fmtMs(r.timeMs), 'text-end'),
-      td(r.gapPercent === null ? '—' : fmtPct(r.gapPercent), 'text-end'),
-      td(r.valid ? 'Có' : 'KHÔNG', r.valid ? 'text-success' : 'text-danger fw-bold'),
-    ));
-  }
-  $t.append($tb);
-
-  const [wp, ds] = cmp.results;
-  const notes = [
-    `Cận dưới (clique tìm tham lam): ${cmp.lowerBound} ca. Cận trên (Δ + 1): ${cmp.upperBound} ca.`,
-    ds.colorCount === wp.colorCount
-      ? 'Hai thuật toán dùng số màu bằng nhau.'
-      : `DSATUR ${ds.colorCount < wp.colorCount ? 'ít hơn' : 'nhiều hơn'} Welsh-Powell ${Math.abs(wp.colorCount - ds.colorCount)} màu ` +
-        `(cải thiện ${fmtPct(improvementPercent(wp.colorCount, ds.colorCount))}).`,
-  ];
-  const best = Math.min(wp.colorCount, ds.colorCount);
-  if (best === cmp.lowerBound) notes.push(`Số màu ${best} bằng cận dưới nên chắc chắn là tối ưu (= χ(G)).`);
-  const $notes = $('<ul>').addClass('small mb-0');
-  for (const n of notes) $notes.append($('<li>').text(n));
-  $el.empty().append($t, $notes);
-}
-
-/**
- * Bảng so sánh dạng mảng hai chiều để xuất Excel (đưa vào báo cáo mục 4.3).
- * @param {ReturnType<typeof import('../core/compare.js').compareAlgorithms>} cmp
- * @param {number} repeat  số lần lặp đo thời gian
- * @returns {(string|number)[][]}
- */
-export function comparisonRows(cmp, repeat) {
-  const rows = [['Thuật toán', 'Số màu (số ca)', `Thời gian TB (ms, ${repeat} lần)`, 'Hợp lệ', 'Cận dưới', 'Cận trên']];
-  for (const r of cmp.results) {
-    rows.push([r.name, r.colorCount, Number(r.timeMs.toFixed(4)), r.valid ? 'Có' : 'Không', cmp.lowerBound, cmp.upperBound]);
-  }
-  return rows;
 }
 
 /**

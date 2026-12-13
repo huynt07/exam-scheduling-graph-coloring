@@ -9,8 +9,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest",
-    "experiment": "node tests/experiment.mjs"
+    "test:watch": "vitest"
   },
   "dependencies": {
     "bootstrap": "^5.3.3",

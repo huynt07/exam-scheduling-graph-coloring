@@ -1,5 +1,5 @@
 /**
- * exporter.js — Xuất lịch thi và bảng so sánh ra file Excel .xlsx (người D).
+ * exporter.js — Xuất lịch thi ra file Excel .xlsx (người D).
  * Hàm trả về Blob; giao diện (E) gắn vào nút tải xuống.
  * Chỉ xuất .xlsx: định dạng này luôn lưu Unicode nên tiếng Việt không bị lỗi chữ.
  *

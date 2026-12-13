@@ -126,7 +126,6 @@
             <select class="form-select" id="algo">
               <option value="dsatur" selected>DSATUR</option>
               <option value="welshPowell">Welsh-Powell</option>
-              <option value="both">Chạy cả hai và so sánh</option>
             </select>
           </div>
           <button class="btn btn-success" id="run" type="button" disabled>Xếp lịch thi</button>
@@ -142,7 +141,7 @@
           <ul class="nav nav-tabs card-header-tabs" data-tabs="result">
             <li class="nav-item"><button class="nav-link active" data-tab="schedule" type="button">Lịch thi</button></li>
             <li class="nav-item"><button class="nav-link" data-tab="graph" type="button">Đồ thị</button></li>
-            <li class="nav-item"><button class="nav-link" data-tab="stats" type="button">So sánh &amp; thống kê</button></li>
+            <li class="nav-item"><button class="nav-link" data-tab="stats" type="button">Thống kê ca thi</button></li>
             <li class="nav-item"><button class="nav-link" data-tab="lookup" type="button">Tra cứu sinh viên</button></li>
           </ul>
         </div>
@@ -165,7 +164,7 @@
 
           <div class="tab-pane-x d-none" data-pane="graph">
             <div class="d-flex flex-wrap align-items-center gap-2 mb-2">
-              <select class="form-select form-select-sm w-auto" id="stepAlgo"></select>
+              <span class="fw-semibold small" id="stepAlgo"></span>
               <button class="btn btn-outline-secondary btn-sm" id="stepReset" type="button">⏮ Chạy lại</button>
               <button class="btn btn-outline-secondary btn-sm" id="stepPrev" type="button">◀ Bước trước</button>
               <button class="btn btn-outline-secondary btn-sm" id="stepNext" type="button">Bước tiếp ▶</button>
@@ -177,9 +176,6 @@
           </div>
 
           <div class="tab-pane-x d-none" data-pane="stats">
-            <h2 class="h6">So sánh hai thuật toán</h2>
-            <div id="comparison" class="mb-2"></div>
-            <button class="btn btn-outline-secondary btn-sm mb-3" id="exportCompare" type="button">Tải bảng so sánh (.xlsx)</button>
             <h2 class="h6">Phân bố theo ca thi</h2>
             <div id="slotBalance"></div>
           </div>

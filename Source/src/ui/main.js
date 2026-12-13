@@ -14,16 +14,15 @@ import { buildGraph, graphStats } from '../core/graphBuilder.js';
 import { welshPowell } from '../core/welshPowell.js';
 import { dsatur } from '../core/dsatur.js';
 import { isValidColoring, countColors, checkScheduleByStudent, checkRooms } from '../core/validator.js';
-import { compareAlgorithms } from '../core/compare.js';
 import { lookupStudent } from '../core/lookup.js';
 import { buildSchedule, slotSummary } from '../core/scheduler.js';
 import { defaultConfig, validateConfig, configToJson, configFromJson, configHints } from '../core/constraints.js';
-import { exportSchedule, rowsToXlsxBlob } from '../core/exporter.js';
+import { exportSchedule } from '../core/exporter.js';
 import { loadRegistrations } from './fileLoader.js';
 import { drawGraph } from './visualizer.js';
 import {
-  showAlert, renderSummary, renderLegend, renderSchedule, renderWarnings, renderComparison,
-  comparisonRows, renderSlotBalance, renderLookup, downloadBlob,
+  showAlert, renderSummary, renderLegend, renderSchedule, renderWarnings,
+  renderSlotBalance, renderLookup, downloadBlob,
 } from './statsPanel.js';
 
 const ALGOS = {
@@ -31,18 +30,15 @@ const ALGOS = {
   dsatur: { name: 'DSATUR', run: dsatur },
 };
 const CONFIG_KEY = 'lichThiToMau.config';
-/** Số lần chạy lặp để lấy thời gian trung bình khi so sánh hai thuật toán (cố định, không cho chỉnh). */
-const REPEAT = 20;
 
 /** Trạng thái của trang. */
 const state = {
   registrations: null,
   graph: null,
-  /** @type {{algoId: string, colors: Map<string, number>, steps: object[]}[]} */
-  runs: [],
+  /** @type {{algoId: string, colors: Map<string, number>, steps: object[]} | null} */
+  run: null,
   schedule: null,
-  comparison: null,
-  step: { runIndex: 0, index: 0 },
+  step: { index: 0 },
 };
 
 /* ---------------- Tab ---------------- */
@@ -256,21 +252,14 @@ $('#run').on('click', () => {
   }
 
   try {
-    const choice = String($('#algo').val());
-    const ids = choice === 'both' ? ['welshPowell', 'dsatur'] : [choice];
+    const algoId = String($('#algo').val());
+    // Chạy thuật toán đã chọn với mảng steps để xem từng bước, rồi kiểm tra phép tô.
+    const steps = [];
+    const colors = ALGOS[algoId].run(state.graph, steps);
+    if (!isValidColoring(state.graph, colors).valid) throw new Error(`${ALGOS[algoId].name} cho kết quả không hợp lệ (lỗi chương trình).`);
+    const chosen = { algoId, colors, steps };
+    state.run = chosen;
 
-    // Chạy lại từng thuật toán một lần với mảng steps để xem từng bước.
-    state.runs = ids.map((algoId) => {
-      const steps = [];
-      const colors = ALGOS[algoId].run(state.graph, steps);
-      const check = isValidColoring(state.graph, colors);
-      if (!check.valid) throw new Error(`${ALGOS[algoId].name} cho kết quả không hợp lệ (lỗi chương trình).`);
-      return { algoId, colors, steps };
-    });
-    state.comparison = choice === 'both' ? compareAlgorithms(state.graph, { repeat: REPEAT }) : null;
-
-    // Lịch dùng kết quả ít màu hơn (bằng nhau thì DSATUR).
-    const chosen = [...state.runs].sort((a, b) => countColors(a.colors) - countColors(b.colors) || (a.algoId === 'dsatur' ? -1 : 1))[0];
     const result = buildSchedule(chosen.colors, state.registrations, cfg);
     // Gắn tên môn (nếu người dùng có nhập) để hiện trên bảng lịch, tra cứu và file xuất.
     const names = courseNames(state.registrations);
@@ -289,26 +278,11 @@ $('#run').on('click', () => {
   }
 });
 
-/**
- * Thông báo sau khi xếp lịch. Chạy một thuật toán: một câu. Chạy cả hai: nêu số màu của từng
- * thuật toán, thuật toán nào tốt hơn (hoặc bằng nhau), và lịch được xếp theo thuật toán nào.
- */
+/** Thông báo sau khi xếp lịch: thuật toán, số màu, số ca và số ngày. */
 function runMessage(chosen, result) {
   const slots = `${result.periods} ca thi trong ${result.days} ngày`;
   const extra = result.schedule.some((e) => e.extra) ? ' (có thêm ca phụ vì thiếu phòng)' : '';
-  if (state.runs.length === 1) {
-    return `Xong: ${ALGOS[chosen.algoId].name} dùng ${countColors(chosen.colors)} màu → ${slots}${extra}.`;
-  }
-  const colorsOf = (id) => countColors(state.runs.find((r) => r.algoId === id).colors);
-  const wp = colorsOf('welshPowell');
-  const ds = colorsOf('dsatur');
-  let verdict;
-  if (wp === ds) verdict = `Hai thuật toán dùng số màu bằng nhau; lịch xếp theo ${ALGOS[chosen.algoId].name}.`;
-  else verdict = `${ALGOS[chosen.algoId].name} ít hơn ${Math.abs(wp - ds)} màu nên lịch xếp theo ${ALGOS[chosen.algoId].name}.`;
-  return 'Xong: đã chạy cả hai thuật toán.\n' +
-    `Welsh-Powell: ${wp} màu · DSATUR: ${ds} màu.\n` +
-    `${verdict}\n` +
-    `Lịch thi: ${slots}${extra}. Xem chi tiết ở tab “So sánh & thống kê”.`;
+  return `Xong: ${ALGOS[chosen.algoId].name} dùng ${countColors(chosen.colors)} màu → ${slots}${extra}.`;
 }
 
 function renderAll(result, chosen, byStudent, roomCheck) {
@@ -324,19 +298,8 @@ function renderAll(result, chosen, byStudent, roomCheck) {
   renderSchedule($('#scheduleBody'), result.schedule);
   renderSlotBalance($('#slotBalance'), slotSummary(result.schedule), result);
 
-  if (state.comparison) {
-    renderComparison($('#comparison'), state.comparison, REPEAT);
-    $('#exportCompare').removeClass('d-none');
-  } else {
-    showAlert($('#comparison'), 'info', 'Chọn “Chạy cả hai và so sánh” để xem bảng so sánh Welsh-Powell và DSATUR.');
-    $('#exportCompare').addClass('d-none');
-  }
-
   // Chế độ từng bước: mặc định hiện kết quả cuối của thuật toán đã dùng cho lịch.
-  const $sel = $('#stepAlgo').empty();
-  state.runs.forEach((r, i) => $sel.append($('<option>').val(i).text(ALGOS[r.algoId].name)));
-  state.step.runIndex = state.runs.indexOf(chosen);
-  $sel.val(state.step.runIndex);
+  $('#stepAlgo').text(ALGOS[chosen.algoId].name);
   state.step.index = chosen.steps.length;
   $('#lookupResult').empty();
   redrawGraph();
@@ -344,7 +307,7 @@ function renderAll(result, chosen, byStudent, roomCheck) {
 
 /* ---------------- Đồ thị và từng bước ---------------- */
 function redrawGraph() {
-  const run = state.runs[state.step.runIndex];
+  const run = state.run;
   if (!run || $('#graphCanvas').is(':hidden')) return;
   const k = state.step.index;
   const partial = new Map(run.steps.slice(0, k).map((s) => [s.course, s.color]));
@@ -358,20 +321,15 @@ function redrawGraph() {
   }
   $('#stepInfo').text(info);
 }
-$('#stepAlgo').on('change', function onAlgo() {
-  state.step.runIndex = Number($(this).val());
-  state.step.index = state.runs[state.step.runIndex].steps.length;
-  redrawGraph();
-});
 $('#stepReset').on('click', () => { state.step.index = 0; redrawGraph(); });
 $('#stepPrev').on('click', () => { state.step.index = Math.max(0, state.step.index - 1); redrawGraph(); });
 $('#stepNext').on('click', () => {
-  const run = state.runs[state.step.runIndex];
+  const run = state.run;
   if (run) state.step.index = Math.min(run.steps.length, state.step.index + 1);
   redrawGraph();
 });
 $('#stepEnd').on('click', () => {
-  const run = state.runs[state.step.runIndex];
+  const run = state.run;
   if (run) state.step.index = run.steps.length;
   redrawGraph();
 });
@@ -389,11 +347,6 @@ $('#exportXlsx').on('click', async () => {
     showAlert($('#warnings'), 'danger', err.message);
   }
 });
-$('#exportCompare').on('click', () => {
-  if (!state.comparison) return;
-  downloadBlob(rowsToXlsxBlob(comparisonRows(state.comparison, REPEAT), 'SoSanh', [16, 16, 24, 9, 10, 10]), 'SoSanh.xlsx');
-});
-
 $('#lookupForm').on('submit', (event) => {
   event.preventDefault();
   const id = String($('#lookupInput').val());
