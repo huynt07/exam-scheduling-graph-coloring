@@ -19,7 +19,7 @@ import { buildSchedule, slotSummary } from '../core/scheduler.js';
 import { defaultConfig, validateConfig, configToJson, configFromJson, configHints } from '../core/constraints.js';
 import { exportSchedule } from '../core/exporter.js';
 import { loadRegistrations } from './fileLoader.js';
-import { drawGraph } from './visualizer.js';
+import { drawGraph, colorFor } from './visualizer.js';
 import {
   showAlert, renderSummary, renderLegend, renderSchedule, renderWarnings,
   renderSlotBalance, renderLookup, downloadBlob,
@@ -54,6 +54,7 @@ $('[data-tabs]').each(function setupTabs() {
       if ($nav.find(`[data-tab="${$(this).data('pane')}"]`).length) $(this).toggleClass('d-none', $(this).data('pane') !== tab);
     });
     if (tab === 'graph') redrawGraph();
+    else stopPlay();
   });
 });
 
@@ -302,41 +303,129 @@ function renderAll(result, chosen, byStudent, roomCheck) {
   $('#stepAlgo').text(ALGOS[chosen.algoId].name);
   state.step.index = chosen.steps.length;
   $('#lookupResult').empty();
+  stopPlay();
   redrawGraph();
 }
 
 /* ---------------- Đồ thị và từng bước ---------------- */
-function redrawGraph() {
+const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+const anim = { raf: 0, playTimer: 0 };
+
+/**
+ * Vẽ đồ thị ở bước hiện tại. animate = true: chạy hiệu ứng cho đỉnh vừa tô
+ * (cạnh tới đỉnh kề mọc dần, đỉnh nảy màu); ngược lại vẽ ngay trạng thái cuối.
+ * @param {boolean} [animate]
+ */
+function redrawGraph(animate = false) {
   const run = state.run;
+  cancelAnimationFrame(anim.raf);
   if (!run || $('#graphCanvas').is(':hidden')) return;
   const k = state.step.index;
+  const total = run.steps.length;
   const partial = new Map(run.steps.slice(0, k).map((s) => [s.course, s.color]));
   const last = k > 0 ? run.steps[k - 1] : null;
-  drawGraph(state.graph, partial, $('#graphCanvas')[0], { highlight: last ? last.course : null });
+  const canvas = $('#graphCanvas')[0];
+  const highlight = last && k < total ? last.course : null; // xem kết quả cuối: không nhấn mạnh đỉnh nào
+  const draw = (t, hl) => drawGraph(state.graph, partial, canvas, { highlight: hl, t, focus: Boolean(hl) });
+
+  const duration = reduceMotion ? 0 : Math.min(700, Number($('#stepSpeed').val()) * 0.7);
+  if (animate && last && duration > 0) {
+    const start = performance.now();
+    const frame = (now) => {
+      const t = (now - start) / duration;
+      if (t < 1) {
+        draw(t, last.course);
+        anim.raf = requestAnimationFrame(frame);
+      } else {
+        draw(1, highlight);
+      }
+    };
+    anim.raf = requestAnimationFrame(frame);
+  } else {
+    draw(1, highlight);
+  }
+
   renderLegend($('#legend'), partial);
-  let info = `Bước ${k}/${run.steps.length}`;
+  let info = `Bước ${k}/${total}`;
   if (last) {
     info += `: tô ${last.course} màu ${last.color + 1}`; // hiển thị màu từ 1
     if (last.saturation !== undefined) info += ` (độ bão hòa ${last.saturation})`;
+  } else if (k === 0) {
+    info += ': chưa tô đỉnh nào';
   }
   $('#stepInfo').text(info);
+  renderStepDetail(last, partial, k === total);
 }
-$('#stepReset').on('click', () => { state.step.index = 0; redrawGraph(); });
-$('#stepPrev').on('click', () => { state.step.index = Math.max(0, state.step.index - 1); redrawGraph(); });
-$('#stepNext').on('click', () => {
+
+/**
+ * Dòng giải thích dưới thanh nút: các môn kề đã tô và màu của chúng (màu bị cấm),
+ * rồi màu được chọn cho môn vừa tô.
+ */
+function renderStepDetail(last, partial, done) {
+  const $d = $('#stepDetail').empty();
+  if (!last) {
+    $d.text('Bấm “Bước tiếp” hoặc “Tự chạy” để xem thuật toán tô từng môn.');
+    return;
+  }
+  if (done) {
+    $d.text(`Hoàn tất: ${new Set(partial.values()).size} màu = ${new Set(partial.values()).size} ca thi.`);
+    return;
+  }
+  const chip = (text, color, cls = '') => {
+    const $c = $('<span class="chip">').addClass(cls);
+    if (color !== null) $c.append($('<span class="legend-swatch">').css('background', colorFor(color)));
+    return $c.append($('<span>').text(text));
+  };
+  const nbs = [...state.graph.get(last.course)].filter((v) => v !== last.course);
+  const colored = nbs.filter((v) => partial.has(v));
+  $d.append($('<span class="me-1">').text(`Môn kề của ${last.course} (${nbs.length} môn, ${colored.length} đã tô):`));
+  if (colored.length === 0) $d.append($('<span class="me-2 text-muted">').text('chưa môn kề nào được tô.'));
+  for (const v of colored) $d.append(chip(`${v}: màu ${partial.get(v) + 1}`, partial.get(v), 'forbid'));
+  $d.append($('<span class="mx-1">').text('→'));
+  $d.append(chip(`${last.course} nhận màu ${last.color + 1}`, last.color, 'pick'));
+}
+
+function stopPlay() {
+  clearInterval(anim.playTimer);
+  anim.playTimer = 0;
+  $('#stepPlay').text('▶ Tự chạy');
+}
+function stepForward() {
   const run = state.run;
-  if (run) state.step.index = Math.min(run.steps.length, state.step.index + 1);
-  redrawGraph();
-});
+  if (!run) return false;
+  if (state.step.index >= run.steps.length) return false;
+  state.step.index += 1;
+  redrawGraph(true);
+  return true;
+}
+$('#stepReset').on('click', () => { stopPlay(); state.step.index = 0; redrawGraph(); });
+$('#stepPrev').on('click', () => { stopPlay(); state.step.index = Math.max(0, state.step.index - 1); redrawGraph(); });
+$('#stepNext').on('click', () => { stopPlay(); stepForward(); });
 $('#stepEnd').on('click', () => {
+  stopPlay();
   const run = state.run;
   if (run) state.step.index = run.steps.length;
   redrawGraph();
 });
+$('#stepPlay').on('click', () => {
+  const run = state.run;
+  if (!run) return;
+  if (anim.playTimer) { stopPlay(); return; }
+  if (state.step.index >= run.steps.length) { state.step.index = 0; redrawGraph(); } // đã xong thì chạy lại từ đầu
+  $('#stepPlay').text('⏸ Dừng');
+  const tick = () => { if (!stepForward()) stopPlay(); };
+  tick();
+  anim.playTimer = setInterval(tick, Number($('#stepSpeed').val()));
+});
+$('#stepSpeed').on('change', () => {
+  if (!anim.playTimer) return;
+  clearInterval(anim.playTimer); // đổi tốc độ khi đang chạy
+  anim.playTimer = setInterval(() => { if (!stepForward()) stopPlay(); }, Number($('#stepSpeed').val()));
+});
 let resizeTimer = null;
 $(window).on('resize', () => {
   clearTimeout(resizeTimer);
-  resizeTimer = setTimeout(redrawGraph, 150);
+  resizeTimer = setTimeout(() => redrawGraph(), 150);
 });
 
 /* ---------------- Xuất file, tra cứu ---------------- */

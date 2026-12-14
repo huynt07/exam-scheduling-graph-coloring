@@ -169,8 +169,15 @@
               <button class="btn btn-outline-secondary btn-sm" id="stepPrev" type="button">◀ Bước trước</button>
               <button class="btn btn-outline-secondary btn-sm" id="stepNext" type="button">Bước tiếp ▶</button>
               <button class="btn btn-outline-secondary btn-sm" id="stepEnd" type="button">Xem kết quả ⏭</button>
+              <button class="btn btn-primary btn-sm" id="stepPlay" type="button">▶ Tự chạy</button>
+              <select class="form-select form-select-sm w-auto" id="stepSpeed" aria-label="Tốc độ tự chạy">
+                <option value="1600">Chậm</option>
+                <option value="1000" selected>Vừa</option>
+                <option value="500">Nhanh</option>
+              </select>
               <span class="small text-muted" id="stepInfo"></span>
             </div>
+            <div class="small mb-2" id="stepDetail"></div>
             <canvas id="graphCanvas"></canvas>
             <div id="legend" class="mt-2"></div>
           </div>

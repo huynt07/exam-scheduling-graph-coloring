@@ -68,8 +68,9 @@ main.container { margin-top: -48px; padding-bottom: 56px !important; padding-top
 .card-body { padding: 22px; }
 .step {
   display: inline-grid; place-items: center; width: 26px; height: 26px; margin-right: 11px;
-  border-radius: 8px; background: var(--accent); color: #fff;
-  font-size: 0.8rem; font-weight: 600; vertical-align: 1px;
+  border-radius: 8px; background: linear-gradient(135deg, #4f9cf9, #2f7fe8); color: #fff;
+  box-shadow: 0 2px 6px rgba(47, 127, 232, 0.35);
+  font-size: 0.8rem; font-weight: 700; vertical-align: 1px;
 }
 
 /* ---------- Tab dạng "viên" ---------- */
@@ -186,6 +187,13 @@ tr.period-start td { border-top: 1px solid var(--line-2); }
 }
 .legend-swatch { display: inline-block; width: 10px; height: 10px; border-radius: 50%; border: 0; vertical-align: middle; }
 #stepInfo { margin-left: 6px; }
+#stepDetail { min-height: 1.6em; color: var(--ink-2); }
+#stepDetail .chip {
+  display: inline-flex; align-items: center; gap: 5px; margin: 0 6px 4px 0; padding: 1px 8px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--surface);
+}
+#stepDetail .chip.forbid { border-color: #fca5a5; background: #fef2f2; }
+#stepDetail .chip.pick { border-color: #111827; font-weight: 600; }
 
 /* ---------- Thanh phân bố ca ---------- */
 td:has(> .bar) { vertical-align: middle; }
